@@ -91,3 +91,15 @@ test('remote URL routing: cross-origin http(s) uses plain element path', () => {
   assert.equal(isRemoteUrl('', origin), false);
   assert.equal(isRemoteUrl(null, origin), false);
 });
+
+import { coverArt } from '../js/library.js';
+
+test('generated cover art is deterministic and track-specific', () => {
+  const a = coverArt({ title: 'Alpha', artist: 'Asha' });
+  const b = coverArt({ title: 'Alpha', artist: 'Asha' });
+  const c = coverArt({ title: 'Beta', artist: 'Bala' });
+  assert.equal(a, b);
+  assert.notEqual(a, c);
+  assert.ok(a.startsWith('data:image/svg+xml,'));
+  assert.ok(decodeURIComponent(a).includes('>A</text>'));
+});

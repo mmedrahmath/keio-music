@@ -82,6 +82,18 @@ export class Player {
     this.remoteEl.addEventListener('ended', () => { if (this.remoteActive && this.backend === 'file') this.onEnded(); });
     this.remoteEl.addEventListener('loadedmetadata', () => { if (this.remoteActive && this.cb.onTime) this.cb.onTime(this.remoteEl.currentTime, this.remoteEl.duration); });
     this.remoteEl.addEventListener('error', () => { if (this.remoteActive && this.backend === 'file' && this.cb.onError) this.cb.onError(new Error('Audio failed to load')); });
+    const stall = (el, isActive) => {
+      el.addEventListener('stalled', () => { if (isActive()) this.notifyStall(); });
+      el.addEventListener('waiting', () => {
+        if (!isActive()) return;
+        clearTimeout(this._waitTimer);
+        this._waitTimer = setTimeout(() => { if (isActive() && this.playing && el.readyState < 3) this.notifyStall(); }, 6000);
+      });
+      el.addEventListener('playing', () => { clearTimeout(this._waitTimer); this._stallNotified = false; });
+    };
+    this.els.forEach((el, i) => stall(el, () => i === this.activeEl && !this.remoteActive && this.backend === 'file'));
+    stall(this.remoteEl, () => this.remoteActive && this.backend === 'file');
+    stall(this.radioEl, () => this.backend === 'radio');
     this.radioEl.addEventListener('timeupdate', () => { if (this.backend === 'radio') this.onTime(this.radioEl.currentTime, Infinity); });
     this.radioEl.addEventListener('error', () => { if (this.backend === 'radio' && this.cb.onError) this.cb.onError(new Error('Radio stream failed. Check the stream URL and connection.')); });
 
@@ -96,6 +108,46 @@ export class Player {
   }
 
   // ---------- Web Audio graph ----------
+  // Call synchronously inside a user-gesture handler: creates the
+  // AudioContext if needed and starts resuming it before any await,
+  // so playback is never frozen by a suspended context.
+  unlock() {
+    this.ensureGraph();
+    if (this.ctx && this.ctx.state === 'suspended') this._resumePromise = this.ctx.resume().catch(() => {});
+    return this._resumePromise || Promise.resolve();
+  }
+  async resumeCtx() {
+    if (!this.ctx) return;
+    if (this.ctx.state === 'suspended') { try { await this.ctx.resume(); } catch {} }
+  }
+  notifyStall() {
+    if (this._stallNotified) return;
+    this._stallNotified = true;
+    if (this.cb.onError) this.cb.onError(new Error('Playback stalled — check your connection, then tap play again.'));
+  }
+  // After play() resolves, confirm time actually advances; if the
+  // element stays at 0 with no data, surface a visible error state.
+  watchProgress(el) {
+    clearTimeout(this._watchTimer);
+    const startT = el.currentTime || 0;
+    this._watchTimer = setTimeout(() => {
+      if (!this.playing || el.paused || el.ended) return;
+      if ((el.currentTime || 0) <= startT + 0.05 && el.readyState < 2) {
+        this.setPlaying(false);
+        if (this.cb.onError) this.cb.onError(new Error('Playback stalled — check your connection, then tap play again.'));
+      }
+    }, 8000);
+  }
+  async playElement(el) {
+    try {
+      await el.play();
+      this.setPlaying(true);
+      this.watchProgress(el);
+    } catch (e) {
+      this.setPlaying(false);
+      if (this.cb.onError) this.cb.onError(e && e.name === 'NotAllowedError' ? new Error('Tap play to start playback.') : (e instanceof Error ? e : new Error('Playback failed')));
+    }
+  }
   ensureGraph() {
     if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume(); return this.graphOk; }
     try {
@@ -208,13 +260,14 @@ export class Player {
     this.flushListen();
     this.currentTrack = track;
     this.clipEndAt = null;
+    this.setPlaying(false);
     this.stopBackendsExcept(track.source === 'youtube' ? 'youtube' : track.source === 'radio' ? 'radio' : 'file');
     if (this.cb.onTrack) this.cb.onTrack(track, this.index);
     this.updateMediaSession(track);
     try {
       if (track.source === 'youtube') await this.loadYouTube(track, autoplay, startAt);
-      else if (track.source === 'radio') this.loadRadio(track, autoplay);
-      else this.loadFile(track, autoplay, startAt, this.activeEl);
+      else if (track.source === 'radio') await this.loadRadio(track, autoplay);
+      else await this.loadFile(track, autoplay, startAt, this.activeEl);
     } catch (err) { if (this.cb.onError) this.cb.onError(err); }
     this.emitQueue();
   }
@@ -227,7 +280,7 @@ export class Player {
 
   trackUrl(track) { return track.objectUrl || track.url || track.streamUrl || ''; }
 
-  loadFile(track, autoplay, startAt, elIndex) {
+  async loadFile(track, autoplay, startAt, elIndex) {
     this.backend = 'file';
     const url = this.trackUrl(track);
     if (isRemoteUrl(url, window.location.origin)) {
@@ -244,13 +297,14 @@ export class Player {
         if (this.cb.onTime) this.cb.onTime(el.currentTime, el.duration);
       };
       el.addEventListener('loadedmetadata', onMeta);
-      if (autoplay) el.play().then(() => this.setPlaying(true)).catch((e) => { if (this.cb.onError) this.cb.onError(e); });
+      if (autoplay) await this.playElement(el);
       else this.setPlaying(false);
       return;
     }
     this.remoteActive = false;
     try { this.remoteEl.pause(); this.remoteEl.removeAttribute('src'); this.remoteEl.load(); } catch {}
     this.ensureGraph();
+    await this.resumeCtx();
     const el = this.els[elIndex];
     el.src = url;
     el.playbackRate = this.speed;
@@ -264,16 +318,16 @@ export class Player {
     const other = 1 - elIndex;
     this.applyGain(other, 0);
     try { this.els[other].pause(); } catch {}
-    if (autoplay) el.play().then(() => this.setPlaying(true)).catch((e) => { if (this.cb.onError) this.cb.onError(e); });
+    if (autoplay) await this.playElement(el);
     else this.setPlaying(false);
   }
 
-  loadRadio(track, autoplay) {
+  async loadRadio(track, autoplay) {
     this.backend = 'radio';
     if (!track.streamUrl) { if (this.cb.onError) this.cb.onError(new Error('This radio station has no stream URL.')); this.setPlaying(false); return; }
     this.radioEl.src = track.streamUrl;
     this.radioEl.volume = this.volume * this.sleepFade;
-    if (autoplay) this.radioEl.play().then(() => this.setPlaying(true)).catch((e) => { if (this.cb.onError) this.cb.onError(e); });
+    if (autoplay) await this.playElement(this.radioEl);
     else this.setPlaying(false);
     if (this.cb.onTime) this.cb.onTime(0, Infinity);
   }
@@ -319,10 +373,13 @@ export class Player {
   }
   async play() {
     if (!this.currentTrack) return;
-    if (this.backend === 'file') { if (!this.remoteActive) this.ensureGraph(); await this.fileEl().play().catch((e) => this.cb.onError && this.cb.onError(e)); }
-    else if (this.backend === 'radio') { if (!this.radioEl.src) { this.loadRadio(this.currentTrack, true); return; } await this.radioEl.play().catch((e) => this.cb.onError && this.cb.onError(e)); }
-    else if (this.backend === 'youtube' && this.yt) this.yt.play();
-    this.setPlaying(true);
+    if (this.backend === 'file') {
+      if (!this.remoteActive) { this.ensureGraph(); await this.resumeCtx(); }
+      await this.playElement(this.fileEl());
+    } else if (this.backend === 'radio') {
+      if (!this.radioEl.src) { await this.loadRadio(this.currentTrack, true); return; }
+      await this.playElement(this.radioEl);
+    } else if (this.backend === 'youtube' && this.yt) { this.yt.play(); this.setPlaying(true); }
   }
   pause() {
     if (this.backend === 'file') this.fileEl().pause();
@@ -396,7 +453,7 @@ export class Player {
     el.src = this.trackUrl(track);
     el.playbackRate = this.speed;
     this.applyGain(toEl, 0);
-    el.play().then(() => {
+    this.resumeCtx().then(() => el.play()).then(() => {
       this.applyGain(toEl, 1, cf);
       this.applyGain(fromEl, 0, cf);
       setTimeout(() => {

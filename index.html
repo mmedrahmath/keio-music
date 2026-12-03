@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#121212">
+<meta name="theme-color" content="#0a0a0f">
 <meta name="description" content="Keio Music — your music, all in one place. Local files, demo tracks, radio and YouTube embeds in one installable music app.">
 <title>Keio Music</title>
 <link rel="manifest" href="manifest.webmanifest">
@@ -13,39 +13,45 @@
 </head>
 <body>
 <header class="topbar">
-  <div class="brand"><span class="brand-mark">K</span><div><strong>Keio Music</strong><small>Your music, all in one place.</small></div></div>
+  <div class="brand"><strong>Keio Music</strong></div>
   <div class="top-actions">
+    <button class="icon-btn" data-go="history" aria-label="History">◷</button>
+    <button class="icon-btn" data-go="stats" aria-label="Stats">◔</button>
     <button class="icon-btn" id="installBtn" hidden aria-label="Install app">⤓</button>
-    <button class="icon-btn" data-go="settings" aria-label="Settings">⚙</button>
+    <button class="icon-btn gear" data-go="settings" aria-label="Settings">⚙</button>
   </div>
 </header>
 
 <main id="main">
   <!-- HOME -->
   <section class="view active" id="view-home">
-    <div class="hero">
-      <h1 id="greeting">Good evening</h1>
-      <p>Play your files, free demos, live radio and YouTube — all in one place.</p>
-      <div class="hero-actions">
-        <button class="btn primary" id="heroAddBtn">＋ Add music</button>
-        <button class="btn" data-go="quiz">🎵 Song Quiz</button>
-        <button class="btn" id="heroCarBtn">🚗 Car Mode</button>
-      </div>
+    <div class="mood-row" id="moodChips"></div>
+    <div class="hero-carousel" id="heroCarousel"></div>
+    <div id="homeSections"></div>
+    <div class="hero-actions">
+      <button class="btn primary" id="heroAddBtn">＋ Add music</button>
+      <button class="btn" data-go="quiz">🎵 Song Quiz</button>
+      <button class="btn" id="heroCarBtn">🚗 Car Mode</button>
     </div>
-    <h2 class="section-title">Recently played</h2>
-    <div id="recentList" class="track-list"></div>
-    <h2 class="section-title">Free demo library</h2>
-    <div id="demoGrid" class="card-grid"></div>
-    <h2 class="section-title">Live radio</h2>
-    <div id="radioList" class="track-list"></div>
-    <h2 class="section-title">Your favorites</h2>
-    <div id="favList" class="track-list"></div>
+    <p class="greeting-line"><span id="greeting">Good evening</span> · Play your files, free demos, live radio and YouTube — all in one place.</p>
+    <!-- legacy containers kept for compatibility -->
+    <div id="recentList" hidden></div>
+    <div id="demoGrid" hidden></div>
+    <div id="radioList" hidden></div>
+    <div id="favList" hidden></div>
+  </section>
+
+  <!-- RADIO -->
+  <section class="view" id="view-radio">
+    <h1 class="view-title">Radio</h1>
+    <p class="muted">Live public streams. Tap a station to play.</p>
+    <div id="radioViewList" class="track-list"></div>
   </section>
 
   <!-- SEARCH -->
   <section class="view" id="view-search">
     <h1 class="view-title">Search</h1>
-    <input id="searchInput" class="search-box" type="search" placeholder="Search songs, artists, albums…">
+    <div class="search-field"><span class="search-icon">⌕</span><input id="searchInput" type="search" placeholder="Songs, artists, lyrics & more"></div>
     <div class="chips" id="filterChips">
       <button class="chip active" data-filter="all">All</button>
       <button class="chip" data-filter="favorites">♥ Favorites</button>
@@ -55,6 +61,8 @@
       <button class="chip" data-filter="youtube">YouTube</button>
     </div>
     <div id="searchResults" class="track-list"></div>
+    <h2 class="section-title">Browse genres</h2>
+    <div class="genre-grid" id="genreGrid"></div>
     <div class="panel">
       <h2>Add from YouTube</h2>
       <p class="muted">Paste a YouTube link or video ID. It plays in the official YouTube player and saves to your library.</p>
@@ -73,16 +81,34 @@
   <!-- LIBRARY -->
   <section class="view" id="view-library">
     <h1 class="view-title">Library</h1>
+    <div class="chips" id="libTabs">
+      <button class="chip active" data-libtab="playlists">Playlists</button>
+      <button class="chip" data-libtab="songs">Songs</button>
+      <button class="chip" data-libtab="artists">Artists</button>
+      <button class="chip" data-libtab="radio">Radio</button>
+    </div>
+    <div class="pill-grid" id="libPills">
+      <button data-libpill="liked">♥ Liked</button>
+      <button data-libpill="local">▦ Local</button>
+      <button data-libpill="recent">◷ Recent</button>
+      <button data-libpill="top50">↗ Top 50</button>
+      <button data-libpill="tastemix">≋ Taste Mix</button>
+      <button data-libpill="downloaded">⤓ Downloaded</button>
+    </div>
     <div class="row spread">
       <h2 class="section-title no-margin">Playlists</h2>
-      <button class="btn small primary" id="newPlaylistBtn">＋ New playlist</button>
+      <select id="playlistSort" class="sort-select" aria-label="Sort playlists">
+        <option value="added">Date added</option>
+        <option value="name">Name</option>
+      </select>
     </div>
     <div id="playlistList" class="card-grid"></div>
     <div class="row spread">
-      <h2 class="section-title no-margin">All songs</h2>
+      <h2 class="section-title no-margin" id="libraryListTitle">All songs</h2>
       <span class="muted" id="libraryCount"></span>
     </div>
     <div id="libraryList" class="track-list"></div>
+    <button class="btn small primary" id="newPlaylistBtn" hidden>＋ New playlist</button>
     <div class="panel" id="duplicatesPanel">
       <h2>Duplicate finder</h2>
       <p class="muted" id="dupSummary">Checking for duplicate songs…</p>
@@ -97,6 +123,7 @@
         <label class="btn file-label">Import backup<input id="importInput" type="file" accept="application/json,.json" hidden></label>
       </div>
     </div>
+    <button class="fab" id="fabPlaylist" aria-label="Create playlist">＋</button>
   </section>
 
   <!-- PLAYLIST DETAIL -->
@@ -113,13 +140,32 @@
 
   <!-- STATS -->
   <section class="view" id="view-stats">
-    <h1 class="view-title">Your listening</h1>
+    <div class="row"><button class="icon-btn" data-go="home" aria-label="Back">←</button><h1 class="view-title no-margin">Stats</h1></div>
+    <div class="chips" id="statsRange">
+      <button class="chip active" data-range="7">✓ 1 week</button>
+      <button class="chip" data-range="30">1 month</button>
+      <button class="chip" data-range="90">3 months</button>
+      <button class="chip" data-range="0">All</button>
+    </div>
+    <div class="panel wrapped-card">
+      <h2>Keio Wrapped — Your Year in Music</h2>
+      <p class="muted">Tap to explore your top songs, artists & stats.</p>
+      <canvas id="wrappedCanvas" width="1080" height="1080" class="wrapped-canvas"></canvas>
+      <div class="row">
+        <button class="btn primary" id="wrappedBtn">Make my Wrapped card</button>
+        <button class="btn" id="wrappedShareBtn" hidden>Share / Download</button>
+      </div>
+    </div>
     <div class="stat-grid">
       <div class="stat-card"><span id="statToday">0</span><small>minutes today</small></div>
       <div class="stat-card"><span id="statWeek">0</span><small>minutes this week</small></div>
       <div class="stat-card"><span id="statMonth">0</span><small>minutes this month</small></div>
       <div class="stat-card accent"><span id="statStreak">0</span><small>day streak 🔥</small></div>
     </div>
+    <h2 class="section-title" id="topSongsTitle">Top songs</h2>
+    <div id="topSongs" class="rank-grid"></div>
+    <h2 class="section-title" id="topArtistsTitle">Top artists</h2>
+    <div id="topArtists" class="rank-grid"></div>
     <div class="panel">
       <h2>Data usage (estimate)</h2>
       <p class="muted">Streamed music only. Local files count as 0 MB.</p>
@@ -128,23 +174,34 @@
       <div class="progress"><div id="dataProgress"></div></div>
       <p class="muted" id="dataWarning"></p>
     </div>
-    <h2 class="section-title">Top songs</h2>
-    <div id="topSongs" class="track-list"></div>
-    <h2 class="section-title">Top artists</h2>
-    <div id="topArtists" class="track-list"></div>
-    <div class="panel">
-      <h2>Keio Wrapped</h2>
-      <p class="muted">Your listening summary card, ready to share.</p>
-      <canvas id="wrappedCanvas" width="1080" height="1080" class="wrapped-canvas"></canvas>
-      <div class="row">
-        <button class="btn primary" id="wrappedBtn">Make my Wrapped card</button>
-        <button class="btn" id="wrappedShareBtn" hidden>Share / Download</button>
-      </div>
-    </div>
     <div class="panel">
       <h2>Song Quiz</h2>
       <p class="muted">Hear 5 seconds. Guess the song. Beat your streak.</p>
       <button class="btn primary" data-go="quiz">Start quiz</button>
+    </div>
+  </section>
+
+  <!-- HISTORY -->
+  <section class="view" id="view-history">
+    <div class="row"><button class="icon-btn" data-go="home" aria-label="Back">←</button><h1 class="view-title no-margin">History</h1></div>
+    <h2 class="section-title">Today</h2>
+    <div id="historyList" class="track-list"></div>
+  </section>
+
+  <!-- MORE -->
+  <section class="view" id="view-more">
+    <h1 class="view-title">More</h1>
+    <div class="more-list">
+      <button data-go="stats"><span>◔</span><div><strong>Stats</strong><small>Your listening & Keio Wrapped</small></div></button>
+      <button data-go="history"><span>◷</span><div><strong>History</strong><small>What you played today</small></div></button>
+      <button data-go="quiz"><span>🎵</span><div><strong>Song Quiz</strong><small>Hear 5 seconds. Guess the song.</small></div></button>
+      <button id="moreCarBtn"><span>🚗</span><div><strong>Car Mode</strong><small>Big buttons, screen stays awake</small></div></button>
+      <button data-go="settings"><span>⚙</span><div><strong>Settings</strong><small>EQ, crossfade, sleep timer & more</small></div></button>
+    </div>
+    <div class="panel">
+      <h2>About Keio Music</h2>
+      <p class="muted">Your music, all in one place. Original app built from scratch — your files, free demo tracks, public radio streams, and official YouTube embeds. Lyrics from LRCLIB. No Echo code is used.</p>
+      <button class="btn" id="installBtn2">Install Keio Music</button>
     </div>
   </section>
 
@@ -189,6 +246,12 @@
       </div>
       <label class="setting-row"><span>Roman lyrics by default</span><input type="checkbox" id="setRomanDefault"></label>
     </div>
+    <div class="panel" id="eqPanel">
+      <h2>Equalizer</h2>
+      <div class="row" id="eqPresets"></div>
+      <div id="eqSliders"></div>
+      <p class="muted">EQ applies to local files. Remote demos, radio and YouTube use their own audio.</p>
+    </div>
     <div class="panel">
       <h2>Playback</h2>
       <label class="setting-row"><span>Crossfade <strong id="crossfadeVal">4s</strong></span><input type="range" id="setCrossfade" min="0" max="12" step="1" value="4"></label>
@@ -201,12 +264,6 @@
       </label>
     </div>
     <div class="panel">
-      <h2>Equalizer</h2>
-      <div class="row" id="eqPresets"></div>
-      <div id="eqSliders"></div>
-      <p class="muted">EQ applies to local files and demo tracks. Radio and YouTube use their own audio.</p>
-    </div>
-    <div class="panel">
       <h2>Data & radio</h2>
       <label class="setting-row"><span>Monthly data limit (MB)</span><input type="number" id="setDataLimit" min="0" step="50" value="500" class="num-input"></label>
       <button class="btn primary" id="saveSettingsBtn">Save settings</button>
@@ -214,7 +271,7 @@
     <div class="panel">
       <h2>About Keio Music</h2>
       <p class="muted">Original app built from scratch. Music comes only from your files, free demo tracks, public radio streams, and official YouTube embeds. Lyrics from LRCLIB. UI ideas inspired by modern music apps including Echo Music; no Echo code is used.</p>
-      <button class="btn" id="installBtn2">Install Keio Music</button>
+      <button class="btn" id="installBtn3">Install Keio Music</button>
     </div>
   </section>
 </main>
@@ -224,45 +281,42 @@
 
 <!-- MINI PLAYER -->
 <div id="miniPlayer" hidden>
-  <img id="miniArt" alt="">
+  <div class="mini-thumb" id="miniThumb"><img id="miniArt" alt=""></div>
   <div class="mini-meta" id="miniMeta"><strong id="miniTitle">—</strong><small id="miniArtist">—</small></div>
   <button class="icon-btn" id="miniLike" aria-label="Favorite">♡</button>
   <button class="icon-btn" id="miniPrev" aria-label="Previous">⏮</button>
-  <button class="icon-btn play" id="miniPlay" aria-label="Play or pause">▶</button>
+  <button class="play-circle" id="miniPlay" aria-label="Play or pause"><svg viewBox="0 0 24 24" class="play-icon"><path class="icon-play" d="M8 5v14l11-7z"/><g class="icon-pause"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></g></svg></button>
   <button class="icon-btn" id="miniNext" aria-label="Next">⏭</button>
   <div class="mini-progress"><div id="miniProgressBar"></div></div>
 </div>
 
 <!-- FULL PLAYER -->
 <div id="playerView" hidden>
+  <div id="playerBg"></div>
   <canvas id="vizCanvas"></canvas>
   <div class="player-top">
     <button class="icon-btn" id="playerClose" aria-label="Close player">⌄</button>
-    <span class="muted" id="playerSource">Now playing</span>
+    <div class="segmented" id="playerSegments">
+      <button data-seg="song" class="active">♪ Song</button>
+      <button data-seg="lyrics">Lyrics</button>
+      <button data-seg="video" id="segVideo">▶ Video</button>
+    </div>
     <button class="icon-btn" id="playerCarBtn" aria-label="Car mode">🚗</button>
   </div>
-  <div class="player-art-wrap"><img id="playerArt" alt="Album art"><div id="playerArtFallback">♪</div></div>
-  <h2 id="playerTitle">—</h2>
-  <p id="playerArtist" class="muted">—</p>
-  <input type="range" id="seekBar" min="0" max="1000" value="0">
-  <div class="row spread time-row"><span id="timeNow">0:00</span><span id="timeTotal">0:00</span></div>
-  <div class="player-controls">
-    <button class="icon-btn" id="shuffleBtn" aria-label="Shuffle">🔀</button>
-    <button class="icon-btn big" id="prevBtn" aria-label="Previous">⏮</button>
-    <button class="icon-btn play big" id="playBtn" aria-label="Play or pause">▶</button>
-    <button class="icon-btn big" id="nextBtn" aria-label="Next">⏭</button>
-    <button class="icon-btn" id="repeatBtn" aria-label="Repeat">🔁</button>
+  <span class="muted sr-only" id="playerSource">Now playing</span>
+  <div id="songPane">
+    <div class="player-art-wrap"><img id="playerArt" alt="Album art"><div id="playerArtFallback">♪</div></div>
+    <div class="player-title-row">
+      <div class="player-title-meta"><h2 id="playerTitle">—</h2><p id="playerArtist" class="muted">—</p></div>
+      <div class="title-actions">
+        <button class="sq-btn" id="downloadBtn" aria-label="Download">⤓</button>
+        <button class="sq-btn" id="likeBtn" aria-label="Like">♡</button>
+        <button class="sq-btn" id="playerMenuBtn" aria-label="Song options">⋮</button>
+      </div>
+    </div>
   </div>
-  <div class="player-actions">
-    <button class="chip" id="likeBtn">♡ Like</button>
-    <button class="chip" id="lyricsBtn">Lyrics</button>
-    <button class="chip" id="queueBtn">Queue</button>
-    <button class="chip" id="sleepBtn">Sleep</button>
-    <button class="chip" id="addToPlaylistBtn">＋ Playlist</button>
-    <button class="chip" id="speedBtn">1×</button>
-  </div>
-  <div id="lyricsPanel" hidden>
-    <div class="row spread">
+  <div id="lyricsPane" hidden>
+    <div class="row spread lyrics-head">
       <strong>Lyrics</strong>
       <div class="row">
         <label class="roman-toggle">Roman <input type="checkbox" id="romanToggle"></label>
@@ -272,11 +326,106 @@
     </div>
     <p class="muted" id="lyricsStatus">Tap Lyrics to load.</p>
     <div id="lyricsLines" class="lyrics-lines"></div>
+    <button class="resync-pill" id="resyncBtn" hidden>↻ Re-sync</button>
+    <div class="lyrics-mini-row">
+      <img id="lyricsMiniArt" alt="">
+      <div class="mini-meta"><strong id="lyricsMiniTitle">—</strong><small id="lyricsMiniArtist">—</small></div>
+      <button class="sq-btn" id="lyricsExpandBtn" aria-label="Back to song view">⛶</button>
+      <button class="sq-btn" id="lyricsMenuBtn" aria-label="Song options">⋮</button>
+    </div>
   </div>
-  <div id="queuePanel" hidden>
-    <div class="row spread"><strong>Up next</strong><span class="muted">Use ↑ ↓ to reorder</span></div>
-    <div id="queueList" class="track-list"></div>
+  <div id="videoPane" hidden>
+    <p class="muted center">This track plays in the official YouTube player above.</p>
   </div>
+  <div class="seek-wrap">
+    <input type="range" id="seekBar" min="0" max="1000" value="0">
+    <div class="row spread time-row"><span id="timeNow">0:00</span><span id="timeTotal">0:00</span></div>
+  </div>
+  <div class="player-controls">
+    <button class="ctrl-btn" id="prevBtn" aria-label="Previous">⏮</button>
+    <button class="ctrl-btn main" id="playBtn" aria-label="Play or pause"><svg viewBox="0 0 24 24" class="play-icon"><path class="icon-play" d="M8 5v14l11-7z"/><g class="icon-pause"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></g></svg></button>
+    <button class="ctrl-btn" id="nextBtn" aria-label="Next">⏭</button>
+  </div>
+  <div class="player-bottom-row">
+    <button class="circle-btn" id="queueBtn" aria-label="Queue">☰</button>
+    <button class="circle-btn" id="sleepBtn" aria-label="Sleep timer">☾</button>
+    <button class="circle-btn" id="lyricsBtn" aria-label="Lyrics">♪</button>
+    <button class="circle-btn" id="shuffleBtn" aria-label="Shuffle">🔀</button>
+    <button class="circle-btn" id="repeatBtn" aria-label="Repeat">🔁</button>
+    <button class="circle-btn light" id="playerMoreBtn" aria-label="More options">⋮</button>
+  </div>
+  <div class="player-actions">
+    <button class="chip" id="addToPlaylistBtn">＋ Playlist</button>
+    <button class="chip" id="speedBtn">1×</button>
+    <button class="chip" id="eqBtn">EQ</button>
+  </div>
+  <div id="lyricsPanel" hidden></div>
+  <div id="queuePanel" hidden><div id="queueList" class="track-list"></div></div>
+</div>
+
+<!-- SHEETS -->
+<div class="sheet-backdrop" id="sheetBackdrop" hidden></div>
+<div class="sheet" id="queueSheet" hidden>
+  <div class="sheet-handle"></div>
+  <div class="queue-head">
+    <img id="queueHeadArt" alt="">
+    <div class="mini-meta"><strong id="queueHeadTitle">—</strong><small id="queueHeadArtist">—</small></div>
+    <button class="sq-btn" id="queueLikeBtn" aria-label="Like">♡</button>
+    <button class="sq-btn" id="queueMenuBtn" aria-label="Song options">⋮</button>
+  </div>
+  <div class="queue-pills">
+    <button id="queueShufflePill">🔀 Shuffle</button>
+    <button id="queueRepeatPill">🔁 Repeat</button>
+    <button id="queueRadioPill">📻 Radio</button>
+  </div>
+  <div class="row spread"><div><strong>Continue Playing</strong><br><small class="muted">Next in Queue</small></div><span class="muted" id="queueCount"></span></div>
+  <div id="queueSheetList" class="track-list"></div>
+</div>
+
+<div class="sheet center-sheet" id="sleepSheet" hidden>
+  <h2>Sleep timer</h2>
+  <p id="sleepChosen">30 minutes</p>
+  <input type="range" id="sleepRange" min="5" max="120" step="5" value="30" class="dotted-range">
+  <button class="pill-btn" id="sleepEndSong">End of song</button>
+  <div class="row spread sheet-actions">
+    <button class="btn" id="sleepReset">Reset</button>
+    <div class="row"><button class="btn" id="sleepCancel">Cancel</button><button class="btn light" id="sleepOk">OK</button></div>
+  </div>
+</div>
+
+<div class="sheet" id="optionsSheet" hidden>
+  <div class="sheet-handle"></div>
+  <div class="queue-pills">
+    <button id="optRadio">📻 Radio</button>
+    <button id="optAdd">＋ Add</button>
+    <button id="optShare">↗ Share</button>
+  </div>
+  <div class="options-list" id="optionsList"></div>
+</div>
+
+<div class="sheet" id="eqSheet" hidden>
+  <div class="sheet-handle"></div>
+  <h2>Equalizer</h2>
+  <div class="row spread"><span class="muted" id="eqProfileLabel">Profile</span><label class="roman-toggle">On <input type="checkbox" id="eqEnabled" checked></label></div>
+  <div class="row" id="eqSheetPresets"></div>
+  <div id="eqSheetSliders"></div>
+  <p class="muted" id="eqNote">EQ applies to local files. Remote demos, radio and YouTube use their own audio.</p>
+</div>
+
+<div class="sheet" id="detailsSheet" hidden>
+  <div class="sheet-handle"></div>
+  <h2>Details</h2>
+  <div id="detailsBody" class="details-body"></div>
+</div>
+
+<!-- AMBIENT MODE -->
+<div id="ambientView" hidden>
+  <div id="ambientBg"></div>
+  <img id="ambientArt" alt="">
+  <h2 id="ambientTitle">—</h2>
+  <p id="ambientArtist">—</p>
+  <p id="ambientLine">♪</p>
+  <button class="btn" id="ambientClose">Exit ambient</button>
 </div>
 
 <!-- CAR MODE -->
@@ -293,11 +442,13 @@
   <button id="carLike" class="car-like">♡ Like</button>
 </div>
 
-<nav class="bottom-nav">
-  <button data-go="home" class="active"><span>⌂</span>Home</button>
-  <button data-go="search"><span>⌕</span>Search</button>
-  <button data-go="library"><span>▦</span>Library</button>
-  <button data-go="stats"><span>◔</span>Stats</button>
+<nav class="bottom-nav" id="bottomNav">
+  <span class="nav-indicator" id="navIndicator"></span>
+  <button data-go="home" class="active"><span>⌂</span><em>Home</em></button>
+  <button data-go="radio"><span>📻</span><em>Radio</em></button>
+  <button data-go="search"><span>⌕</span><em>Search</em></button>
+  <button data-go="library"><span>▦</span><em>Library</em></button>
+  <button data-go="more"><span>•••</span><em>More</em></button>
 </nav>
 
 <input id="fileInput" type="file" accept="audio/*" multiple hidden>
