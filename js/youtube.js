@@ -120,6 +120,7 @@ export class YouTubeBackend {
     const YT = await loadYouTubeApi();
     await new Promise((resolve) => {
       this.player = new YT.Player(this.containerId, {
+        host: 'https://www.youtube-nocookie.com',
         width: '100%', height: '100%',
         playerVars: { playsinline: 1, rel: 0, modestbranding: 1 },
         events: {
@@ -130,22 +131,67 @@ export class YouTubeBackend {
       });
     });
     this.timer = setInterval(() => {
-      if (this.ready && this.cb.onTime) this.cb.onTime(this.getTime(), this.getDuration());
+      if (!this.ready || !this.cb.onTime) return;
+      const d = this.getDuration();
+      const t = this.getTime();
+      // Ad detection: while an ad plays, the player's duration is the
+      // ad's, not the song's. Report song time 0 (not ad time) so the
+      // progress bar never runs ahead of the song.
+      const inAd = this.expectedDuration > 0 && d > 0 && Math.abs(d - this.expectedDuration) > 3;
+      if (inAd !== this.adState) { this.adState = inAd; if (this.cb.onAd) this.cb.onAd(inAd); }
+      if (inAd) this.cb.onTime(0, this.expectedDuration);
+      else this.cb.onTime(t, d || this.expectedDuration || 0);
     }, 500);
   }
   onState(e) {
     const YT = window.YT;
     if (!YT) return;
     if (e.data === YT.PlayerState.ENDED && this.cb.onEnded) this.cb.onEnded();
-    if (e.data === YT.PlayerState.PLAYING && this.cb.onPlay) this.cb.onPlay();
+    if (e.data === YT.PlayerState.PLAYING) {
+      this.clearPlayRetries();
+      if (this.cb.onBuffering) this.cb.onBuffering(false);
+      if (this.cb.onPlay) this.cb.onPlay();
+    }
+    if (e.data === YT.PlayerState.BUFFERING && this.cb.onBuffering) this.cb.onBuffering(true);
     if (e.data === YT.PlayerState.PAUSED && this.cb.onPause) this.cb.onPause();
+    // Mobile autoplay can leave a freshly loaded video CUED instead of
+    // playing (the tap's user-activation expires during async setup).
+    // Retry playVideo right on the CUED event and a few times after.
+    if (e.data === YT.PlayerState.CUED && this.wantAutoplay) this.retryPlay();
   }
-  load(id, autoplay = true) {
+  clearPlayRetries() {
+    clearTimeout(this._retryTimer);
+    this._retryTimer = null;
+  }
+  retryPlay() {
+    if (!this.wantAutoplay || !this.ready) return;
+    this._retries = (this._retries || 0) + 1;
+    try { this.player.playVideo(); } catch {}
+    clearTimeout(this._retryTimer);
+    if (this._retries <= 4) {
+      this._retryTimer = setTimeout(() => {
+        if (!this.wantAutoplay || !this.ready) return;
+        const st = this.player.getPlayerState ? this.player.getPlayerState() : -1;
+        if (st === 1 || st === 3) return; // playing or buffering: fine
+        this.retryPlay();
+      }, 1500);
+    } else if (this.cb.onAutoplayBlocked) {
+      this.cb.onAutoplayBlocked();
+    }
+  }
+  load(id, autoplay = true, expectedDuration = 0) {
+    this.expectedDuration = Number(expectedDuration) || 0;
+    this.adState = false;
+    this.wantAutoplay = !!autoplay;
+    this._retries = 0;
+    this.clearPlayRetries();
+    if (this.cb.onBuffering) this.cb.onBuffering(true);
     if (!this.ready) return;
     if (autoplay) this.player.loadVideoById(id); else this.player.cueVideoById(id);
+    if (autoplay) this.retryPlay();
   }
-  play() { if (this.ready) this.player.playVideo(); }
-  pause() { if (this.ready) this.player.pauseVideo(); }
+  play() { this.wantAutoplay = true; if (this.ready) this.player.playVideo(); }
+  pause() { this.wantAutoplay = false; this.clearPlayRetries(); if (this.ready) this.player.pauseVideo(); }
   stop() { if (this.ready) this.player.stopVideo(); }
   seek(sec) { if (this.ready) this.player.seekTo(sec, true); }
   setRate(rate) { if (this.ready && this.player.setPlaybackRate) this.player.setPlaybackRate(rate); }

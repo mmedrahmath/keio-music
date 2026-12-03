@@ -10,6 +10,11 @@ import { generateOptions, pickQuizTrack, scoreAnswer, quizGrade } from './quiz.j
 import { findDuplicates, duplicateCleanupPlan, searchTracks, parseFilenameMeta, formatTime, makeId, coverArt } from './library.js';
 import { icon, hydrateIcons } from './icons.js';
 
+// Version marker set at module load (before boot) so support checks can
+// tell which code a failing device actually ran.
+const KEIO_VERSION = '3.5';
+document.documentElement.dataset.keioVersion = KEIO_VERSION;
+
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -42,6 +47,9 @@ const player = new Player({
   onTrack: (track) => onTrackChanged(track),
   onPlayState: (p) => syncPlayButtons(p),
   onTime: (t, d) => onTime(t, d),
+  onAd: (isAd) => { adPlaying = isAd; if (isAd) toast('Ad playing — your song starts right after'); },
+  onBuffering: (b) => { $('ytWrap').classList.toggle('buffering', !!b); },
+  onAutoplayBlocked: () => toast('Tap play to start the song'),
   onQueue: () => { renderQueue(); renderQueueSheet(); },
   onListen: (track, sec) => recordListen(track, sec),
   onError: (err) => toast(err.message || 'Playback error'),
@@ -396,10 +404,9 @@ async function addYtSearchResult(r) {
   if (existing) { playList([existing], 0, true); return; }
   const track = { id: makeId('yt'), youtubeId: r.youtubeId, title: r.title, artist: r.channel, album: '', source: 'youtube', art: `https://i.ytimg.com/vi/${r.youtubeId}/maxresdefault.jpg`, duration: r.duration || 0, bitrateKbps: 128, favorite: false, playCount: 0, createdAt: Date.now() };
   userTracks.push(track);
-  await store.putTrack(track);
-  toast('YouTube song added');
-  renderAll();
+  // Start playback inside the tap's activation window; persist after.
   playList([track], 0, true);
+  store.putTrack(track).then(() => { toast('YouTube song added'); renderAll(); }).catch(() => {});
 }
 function libraryTracks() {
   const all = allTracks();
@@ -602,9 +609,12 @@ function onTrackChanged(track) {
   syncLikeButtons(track);
   const yt = $('ytWrap');
   yt.hidden = track.source !== 'youtube';
+  adPlaying = false;
   pa.classList.toggle('yt', track.source === 'youtube');
   $('segVideo').disabled = track.source !== 'youtube';
-  if (track.source !== 'youtube' && playerSeg === 'video') setPlayerSeg('song');
+  // Audio-first: every new track starts on the Song view; the video
+  // appears only when the user taps the Video tab.
+  if (playerSeg === 'video') setPlayerSeg('song');
   yt.classList.toggle('expanded', !$('playerView').hidden && playerSeg === 'video');
   $('downloadBtn').style.display = (track.source === 'local' || track.source === 'demo') ? '' : 'none';
   meta.recent = [track.id, ...meta.recent.filter((id) => id !== track.id)].slice(0, 30);
@@ -635,12 +645,13 @@ function syncPlayButtons(p) {
   renderQueueSheet();
 }
 let seeking = false;
+let adPlaying = false;
 function onTime(t, d) {
   const finite = Number.isFinite(d) && d > 0;
   if (!seeking) $('seekBar').value = finite ? Math.round((t / d) * 1000) : 0;
-  $('seekBar').disabled = !finite;
-  $('timeNow').textContent = formatTime(t);
-  $('timeTotal').textContent = finite ? formatTime(d) : 'LIVE';
+  $('seekBar').disabled = !finite || adPlaying;
+  $('timeNow').textContent = adPlaying ? 'Ad' : formatTime(t);
+  $('timeTotal').textContent = adPlaying ? 'AD' : (finite ? formatTime(d) : 'LIVE');
   $('miniProgressBar').style.transform = `scaleX(${finite ? Math.min(1, t / d) : 1})`;
   updateLyricsHighlight(t);
   if (sleepEndOfSong && finite && d - t < 0.5) {
@@ -1216,9 +1227,7 @@ async function exitCarMode() {
 }
 
 // ---------- PWA ----------
-const KEIO_VERSION = '3.4';
 function registerSW() {
-  document.documentElement.dataset.keioVersion = KEIO_VERSION;
   if ('serviceWorker' in navigator) {
     let swReloaded = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -1251,6 +1260,7 @@ function bindUI() {
     searchMode = b.dataset.mode;
     $('searchModeToggle').querySelectorAll('[data-mode]').forEach((x) => x.classList.toggle('active', x === b));
     $('searchInput').placeholder = searchMode === 'youtube' ? 'Search songs on YouTube' : 'Artists, Songs, Lyrics & More';
+    if (searchMode === 'youtube') player.warmYouTube().catch(() => {});
     genreActive = false;
     renderSearch();
   });
@@ -1547,9 +1557,13 @@ function bindUI() {
 boot().then(() => { try { sessionStorage.removeItem('keio-boot-retry'); } catch {} }).catch((err) => {
   console.error(err);
   // A service-worker update can briefly mix old/new files and fail the
-  // first boot; one automatic reload lands on a consistent version.
+  // first boot. Retry once with a plain reload, then once more with a
+  // cache-busting URL (forces fresh HTML under an old controller).
+  let tries = 0;
+  try { tries = Number(sessionStorage.getItem('keio-boot-retry') || 0); } catch {}
   try {
-    if (!sessionStorage.getItem('keio-boot-retry')) { sessionStorage.setItem('keio-boot-retry', '1'); location.reload(); return; }
+    if (tries < 1) { sessionStorage.setItem('keio-boot-retry', '1'); location.reload(); return; }
+    if (tries < 2) { sessionStorage.setItem('keio-boot-retry', '2'); location.replace(`${location.pathname}?fresh=${Date.now()}`); return; }
   } catch {}
-  toast('Keio Music failed to start. Please refresh.');
+  toast(`Keio Music failed to start: ${(err && err.message) || err || 'unknown error'}`);
 });

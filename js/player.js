@@ -156,8 +156,12 @@ export class Player {
   // so pausing stands the watchdog down; this.playing is not used.
   armProgressWatch(el, onStall) {
     clearTimeout(this._watchTimer);
+    const armedBackend = this.backend;
     const startT = el.currentTime || 0;
     this._watchTimer = setTimeout(() => {
+      // A backend switch (e.g. file -> YouTube) must not let a stale
+      // file watch toast over the new backend's playback.
+      if (this.backend !== armedBackend) return;
       if (el.paused || el.ended) return;
       if ((el.currentTime || 0) <= startT + 0.05 && el.readyState < 2) {
         this.setPlaying(false);
@@ -304,6 +308,8 @@ export class Player {
 
   stopBackendsExcept(keep) {
     clearTimeout(this._watchTimer);
+    clearTimeout(this._waitTimer);
+    this._stallNotified = false;
     if (keep !== 'file') { this.els.forEach((el) => { try { el.pause(); } catch {} }); try { this.remoteEl.pause(); } catch {} }
     if (keep !== 'radio') { this._radioAttempts = 0; this._radioTrack = null; this._radioWantPlay = false; clearInterval(this._radioWatch); try { this.radioEl.pause(); this.radioEl.removeAttribute('src'); this.radioEl.load(); } catch {} }
     if (keep !== 'youtube' && this.yt) this.yt.pause();
@@ -467,15 +473,35 @@ export class Player {
         onPlay: () => { if (this.backend === 'youtube') this.setPlaying(true); },
         onPause: () => { if (this.backend === 'youtube') this.setPlaying(false); },
         onTime: (t, d) => { if (this.backend === 'youtube') this.onTime(t, d); },
+        onAd: (isAd) => { if (this.backend === 'youtube' && this.cb.onAd) this.cb.onAd(isAd); },
+        onBuffering: (b) => { if (this.backend === 'youtube' && this.cb.onBuffering) this.cb.onBuffering(b); },
+        onAutoplayBlocked: () => { if (this.backend === 'youtube') { this.setPlaying(false); if (this.cb.onAutoplayBlocked) this.cb.onAutoplayBlocked(); } },
         onError: (e) => { if (this.cb.onError) this.cb.onError(new Error('YouTube playback error. The video may block embedding.')); },
       });
       await this.yt.init();
     }
-    this.yt.load(track.youtubeId, autoplay);
+    this.yt.load(track.youtubeId, autoplay, track.duration || 0);
     if (startAt > 0) setTimeout(() => this.yt.seek(startAt), 800);
     this.yt.setRate(this.speed);
     this.yt.setVolume(this.volume * this.sleepFade);
     this.setPlaying(!!autoplay);
+  }
+
+  // Pre-create the YouTube player so the first tap plays without the
+  // multi-second API/player setup (which also expires tap activation).
+  async warmYouTube() {
+    if (this.yt) { if (!this.yt.ready) await this.yt.init(); return; }
+    this.yt = new YouTubeBackend(this.ytContainerId, {
+      onEnded: () => { if (this.backend === 'youtube') this.onEnded(); },
+      onPlay: () => { if (this.backend === 'youtube') this.setPlaying(true); },
+      onPause: () => { if (this.backend === 'youtube') this.setPlaying(false); },
+      onTime: (t, d) => { if (this.backend === 'youtube') this.onTime(t, d); },
+      onAd: (isAd) => { if (this.backend === 'youtube' && this.cb.onAd) this.cb.onAd(isAd); },
+      onBuffering: (b) => { if (this.backend === 'youtube' && this.cb.onBuffering) this.cb.onBuffering(b); },
+      onAutoplayBlocked: () => { if (this.backend === 'youtube') { this.setPlaying(false); if (this.cb.onAutoplayBlocked) this.cb.onAutoplayBlocked(); } },
+      onError: (e) => { if (this.cb.onError) this.cb.onError(new Error('YouTube playback error. The video may block embedding.')); },
+    });
+    await this.yt.init();
   }
 
   // Play a short clip (Song Quiz). Emits onClipEnd when finished.
