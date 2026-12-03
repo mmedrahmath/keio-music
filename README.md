@@ -1,6 +1,6 @@
 # Keio Music
 
-**Your music. Your frequency.**
+**Your music, all in one place.**
 
 Keio Music is an installable music app (PWA) for Android phones, built from scratch with plain HTML, CSS and JavaScript. No build step, no paid services, no accounts.
 

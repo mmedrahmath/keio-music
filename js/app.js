@@ -543,7 +543,7 @@ function drawWrapped() {
   ctx.font = '600 42px system-ui'; ctx.fillStyle = '#d9d9e2';
   ctx.fillText((s.topArtists[0]?.artist || '—').slice(0, 34), 540, 775, 920);
   ctx.font = '700 34px system-ui'; ctx.fillStyle = settings.accent;
-  ctx.fillText('KEIO MUSIC · YOUR MUSIC. YOUR FREQUENCY.', 540, 980, 920);
+  ctx.fillText('KEIO MUSIC · YOUR MUSIC, ALL IN ONE PLACE.', 540, 980, 920);
   $('wrappedShareBtn').hidden = false;
 }
 
