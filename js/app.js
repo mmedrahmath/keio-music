@@ -1096,7 +1096,13 @@ async function exitCarMode() {
 
 // ---------- PWA ----------
 function registerSW() {
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    let swReloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (swReloaded) return; swReloaded = true; location.reload();
+    });
+    navigator.serviceWorker.register('sw.js').then((reg) => reg.update()).catch(() => {});
+  }
 }
 window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault(); deferredInstall = e;
