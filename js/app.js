@@ -1,7 +1,7 @@
 // Keio Music v3 — app integration (original code).
 // v3: photographic artwork, SVG line icons, Echo-matched layout polish.
 import { Player, EQ_PRESETS } from './player.js';
-import { store, loadSettings, saveSettings, buildBackup, parseBackup } from './storage.js';
+import { store, loadSettings, saveSettings, buildBackup, parseBackup, DEFAULT_SETTINGS } from './storage.js';
 import { DEMO_TRACKS, RADIO_STATIONS } from './radio.js';
 import { parseYouTubeId, searchYouTube, KEIO_YT_API_KEY } from './youtube.js';
 import { fetchLyrics, parseLrc, plainToLines, activeLineIndex, displayLines, makeLyricsCard } from './lyrics.js';
@@ -127,30 +127,52 @@ const GENRES = [
 
 // ---------- Boot ----------
 async function boot() {
+  // Register/update the service worker FIRST so a new deploy can always
+  // land, even if a later boot step hits bad saved data.
+  registerSW();
   hydrateIcons();
   renderSkeletons();
-  settings = await loadSettings();
-  userTracks = await store.getAllTracks();
-  playlists = await store.getAllPlaylists();
-  events = await store.kvGet('events', []);
-  meta = await store.kvGet('meta', { fav: {}, counts: {}, recent: [] });
+  // Every saved-data load gets a safe fallback: a returning user's old
+  // or damaged data must never stop the app from starting.
+  const safe = async (p, fallback) => { try { return await p; } catch (e) { console.warn('boot load failed', e); return fallback; } };
+  settings = await safe(loadSettings(), { ...DEFAULT_SETTINGS });
+  // Coerce saved settings to safe types — a damaged value (e.g. speed
+  // stored as text) must never throw during boot.
+  settings = { ...DEFAULT_SETTINGS, ...(settings && typeof settings === 'object' ? settings : {}) };
+  settings.speed = Number.isFinite(Number(settings.speed)) && Number(settings.speed) >= 0.5 && Number(settings.speed) <= 2 ? Number(settings.speed) : 1;
+  settings.crossfadeSeconds = Number.isFinite(Number(settings.crossfadeSeconds)) && Number(settings.crossfadeSeconds) >= 0 ? Number(settings.crossfadeSeconds) : DEFAULT_SETTINGS.crossfadeSeconds;
+  settings.eqBands = Array.isArray(settings.eqBands) && settings.eqBands.length === 5 && settings.eqBands.every((n) => Number.isFinite(Number(n))) ? settings.eqBands.map(Number) : [...DEFAULT_SETTINGS.eqBands];
+  if (typeof settings.accent !== 'string' || !settings.accent) settings.accent = DEFAULT_SETTINGS.accent;
+  settings.normalize = !!settings.normalize;
+  userTracks = await safe(store.getAllTracks(), []);
+  playlists = await safe(store.getAllPlaylists(), []);
+  events = await safe(store.kvGet('events', []), []);
+  meta = await safe(store.kvGet('meta', { fav: {}, counts: {}, recent: [] }), { fav: {}, counts: {}, recent: [] });
+  if (!Array.isArray(userTracks)) userTracks = [];
+  if (!Array.isArray(playlists)) playlists = [];
+  if (!Array.isArray(events)) events = [];
+  if (!meta || typeof meta !== 'object') meta = { fav: {}, counts: {}, recent: [] };
+  if (!meta.fav || typeof meta.fav !== 'object') meta.fav = {};
+  if (!meta.counts || typeof meta.counts !== 'object') meta.counts = {};
+  if (!Array.isArray(meta.recent)) meta.recent = [];
   for (const t of userTracks) {
-    if (t.source === 'local') {
-      const blob = await store.getBlob(t.id);
+    if (t && t.source === 'local') {
+      const blob = await safe(store.getBlob(t.id), null);
       if (blob) objectUrls.set(t.id, URL.createObjectURL(blob));
     }
   }
-  applySettingsToPlayer();
-  applyAccent(settings.accent);
-  buildSettingsUI();
-  buildEqSheet();
-  bindUI();
-  renderAll();
-  registerSW();
+  // No single UI step may kill boot: run each guarded, log and continue.
+  const step = (name, fn) => { try { fn(); } catch (e) { console.error(`boot step ${name} failed`, e); } };
+  step('applySettingsToPlayer', applySettingsToPlayer);
+  step('applyAccent', () => applyAccent(settings.accent));
+  step('buildSettingsUI', buildSettingsUI);
+  step('buildEqSheet', buildEqSheet);
+  step('bindUI', bindUI);
+  try { renderAll(); } catch (e) { console.error('renderAll failed', e); try { renderHome(); } catch (e2) { console.error('renderHome failed', e2); } }
   const h = new Date().getHours();
-  $('greeting').textContent = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
-  updateQuizBest();
-  positionNavIndicator();
+  step('greeting', () => { $('greeting').textContent = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; });
+  step('updateQuizBest', updateQuizBest);
+  step('positionNavIndicator', positionNavIndicator);
 }
 function renderSkeletons() {
   $('homeSections').innerHTML = '<div class="skeleton-row"></div><div class="skeleton-row"></div><div class="skeleton-row"></div>';
@@ -1194,7 +1216,7 @@ async function exitCarMode() {
 }
 
 // ---------- PWA ----------
-const KEIO_VERSION = '3.2';
+const KEIO_VERSION = '3.3';
 function registerSW() {
   document.documentElement.dataset.keioVersion = KEIO_VERSION;
   if ('serviceWorker' in navigator) {

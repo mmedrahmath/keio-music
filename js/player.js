@@ -530,10 +530,11 @@ export class Player {
     else if (this.backend === 'youtube' && this.yt) this.yt.seek(sec);
   }
   setSpeed(rate) {
-    this.speed = rate;
-    this.els.forEach((el) => { el.playbackRate = rate; });
-    this.remoteEl.playbackRate = rate;
-    if (this.yt) this.yt.setRate(rate);
+    const r = Number(rate);
+    this.speed = Number.isFinite(r) && r >= 0.25 && r <= 4 ? r : 1;
+    this.els.forEach((el) => { el.playbackRate = this.speed; });
+    this.remoteEl.playbackRate = this.speed;
+    if (this.yt) this.yt.setRate(this.speed);
   }
   getTime() {
     if (this.backend === 'file') return this.fileEl().currentTime || 0;
