@@ -65,23 +65,46 @@ export function makeId(prefix = 't') {
 }
 
 // Deterministic generated cover art (SVG data URI) for tracks without
-// embedded artwork: gradient hue + pattern variant from a title hash,
-// with a big initial letter. Pure function — unit-testable.
+// artwork: layered multi-stop gradients, soft shapes, subtle grain and
+// album-style typography (artist small-caps over the title) — no giant
+// letters. Pure function — unit-testable.
+function xmlEsc(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+}
 export function coverArt(track = {}) {
-  const seedStr = `${track.title || 'Keio'}|${track.artist || ''}`;
+  const title = String(track.title || 'Keio').trim() || 'Keio';
+  const artist = String(track.artist || '').trim();
+  const seedStr = `${title}|${artist}`;
   let h = 0;
   for (let i = 0; i < seedStr.length; i++) h = (h * 31 + seedStr.charCodeAt(i)) >>> 0;
   const hue = h % 360;
-  const hue2 = (hue + 40 + (h % 60)) % 360;
-  const variant = h % 3;
-  const titleStr = String(track.title || 'Keio').trim();
-  const numSuffix = titleStr.match(/(\d+)\s*$/);
-  const letter = numSuffix ? numSuffix[1] : (titleStr[0] || 'K').toUpperCase();
-  const patterns = [
-    `<circle cx='78' cy='24' r='30' fill='rgba(255,255,255,0.16)'/><circle cx='88' cy='34' r='18' fill='rgba(255,255,255,0.12)'/><circle cx='16' cy='86' r='22' fill='rgba(0,0,0,0.18)'/>`,
-    `<path d='M0 78 Q 25 62 50 78 T 100 78 V100 H0 Z' fill='rgba(255,255,255,0.14)'/><path d='M0 88 Q 25 74 50 88 T 100 88 V100 H0 Z' fill='rgba(0,0,0,0.16)'/>`,
-    `<rect x='-10' y='70' width='130' height='10' fill='rgba(255,255,255,0.14)' transform='rotate(-18 50 50)'/><rect x='-10' y='86' width='130' height='6' fill='rgba(0,0,0,0.16)' transform='rotate(-18 50 50)'/>`,
+  const hue2 = (hue + 35 + (h % 50)) % 360;
+  const hue3 = (hue + 80 + (h % 40)) % 360;
+  const variant = h % 4;
+  const shortTitle = title.length > 24 ? `${title.slice(0, 23)}…` : title;
+  const shortArtist = artist.length > 30 ? `${artist.slice(0, 29)}…` : artist;
+  const shapes = [
+    `<circle cx='158' cy='44' r='52' fill='hsla(${hue2},90%,72%,0.35)' filter='url(#soft)'/><circle cx='178' cy='66' r='30' fill='hsla(${hue3},90%,78%,0.30)' filter='url(#soft)'/><circle cx='30' cy='150' r='40' fill='rgba(0,0,0,0.22)' filter='url(#soft)'/>`,
+    `<path d='M0 128 Q 50 104 100 128 T 200 128 V200 H0 Z' fill='rgba(255,255,255,0.13)'/><path d='M0 146 Q 50 124 100 146 T 200 146 V200 H0 Z' fill='rgba(255,255,255,0.09)'/><path d='M0 164 Q 50 144 100 164 T 200 164 V200 H0 Z' fill='rgba(0,0,0,0.18)'/>`,
+    `<circle cx='152' cy='58' r='64' fill='none' stroke='rgba(255,255,255,0.20)' stroke-width='10'/><circle cx='152' cy='58' r='42' fill='none' stroke='rgba(255,255,255,0.14)' stroke-width='8'/><circle cx='152' cy='58' r='22' fill='hsla(${hue3},90%,75%,0.30)'/>`,
+    `<rect x='-30' y='118' width='270' height='16' fill='rgba(255,255,255,0.13)' transform='rotate(-20 100 100)'/><rect x='-30' y='146' width='270' height='9' fill='rgba(255,255,255,0.09)' transform='rotate(-20 100 100)'/><rect x='-30' y='166' width='270' height='22' fill='rgba(0,0,0,0.16)' transform='rotate(-20 100 100)'/>`,
   ];
-  const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='hsl(${hue},72%,46%)'/><stop offset='1' stop-color='hsl(${hue2},78%,30%)'/></linearGradient></defs><rect width='100' height='100' fill='url(#g)'/>${patterns[variant]}<text x='50' y='66' font-family='system-ui,sans-serif' font-size='46' font-weight='800' fill='rgba(255,255,255,0.92)' text-anchor='middle'>${letter}</text></svg>`;
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200'>`
+    + `<defs>`
+    + `<linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='hsl(${hue},68%,44%)'/><stop offset='0.55' stop-color='hsl(${hue2},72%,32%)'/><stop offset='1' stop-color='hsl(${hue3},76%,20%)'/></linearGradient>`
+    + `<radialGradient id='glow' cx='0.22' cy='0.12' r='0.9'><stop offset='0' stop-color='rgba(255,255,255,0.28)'/><stop offset='1' stop-color='rgba(255,255,255,0)'/></radialGradient>`
+    + `<linearGradient id='scrim' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='rgba(0,0,0,0)'/><stop offset='1' stop-color='rgba(0,0,0,0.58)'/></linearGradient>`
+    + `<filter id='soft' x='-40%' y='-40%' width='180%' height='180%'><feGaussianBlur stdDeviation='10'/></filter>`
+    + `<filter id='grain'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix type='matrix' values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.05 0'/></filter>`
+    + `</defs>`
+    + `<rect width='200' height='200' fill='url(#g)'/>`
+    + shapes[variant]
+    + `<rect width='200' height='200' fill='url(#glow)'/>`
+    + `<rect width='200' height='200' filter='url(#grain)'/>`
+    + `<rect y='104' width='200' height='96' fill='url(#scrim)'/>`
+    + `<rect x='16' y='150' width='26' height='2' fill='rgba(255,255,255,0.85)'/>`
+    + (shortArtist ? `<text x='16' y='168' font-family='system-ui,sans-serif' font-size='9.5' font-weight='600' letter-spacing='2.2' fill='rgba(255,255,255,0.78)'>${xmlEsc(shortArtist.toUpperCase())}</text>` : '')
+    + `<text x='16' y='188' font-family='system-ui,sans-serif' font-size='16.5' font-weight='700' letter-spacing='-0.2' fill='rgba(255,255,255,0.97)'>${xmlEsc(shortTitle)}</text>`
+    + `</svg>`;
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }

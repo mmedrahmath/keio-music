@@ -61,7 +61,7 @@ export const store = {
 };
 
 export const DEFAULT_SETTINGS = {
-  accent: '#f5c518',
+  accent: '#ffffff',
   theme: 'dark',
   crossfadeSeconds: 4,
   sleepDefaultMinutes: 30,

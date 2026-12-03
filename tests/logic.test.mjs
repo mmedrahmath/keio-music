@@ -3,7 +3,53 @@ import assert from 'node:assert/strict';
 import { generateOptions, scoreAnswer, quizGrade } from '../js/quiz.js';
 import { streakFromDays, summarize, dataUsage, estimateMB } from '../js/stats.js';
 import { findDuplicates, duplicateCleanupPlan, normalizeKey, searchTracks } from '../js/library.js';
-import { parseYouTubeId } from '../js/youtube.js';
+import { parseYouTubeId, decodeEntities, parseIsoDuration, ytSearchErrorKind, searchYouTube } from '../js/youtube.js';
+
+test('YouTube search helpers: entities, durations, error kinds', () => {
+  assert.equal(decodeEntities('Mere Rashke Qamar &amp; More &#39;Live&#39;'), "Mere Rashke Qamar & More 'Live'");
+  assert.equal(decodeEntities('A &quot;B&quot; &#x2764;'), 'A "B" ❤');
+  assert.equal(parseIsoDuration('PT3M25S'), 205);
+  assert.equal(parseIsoDuration('PT1H2M3S'), 3723);
+  assert.equal(parseIsoDuration('PT45S'), 45);
+  assert.equal(parseIsoDuration(''), 0);
+  assert.equal(ytSearchErrorKind(403, { error: { errors: [{ reason: 'quotaExceeded' }] } }), 'quota');
+  assert.equal(ytSearchErrorKind(403, { error: { errors: [{ reason: 'dailyLimitExceeded' }] } }), 'quota');
+  assert.equal(ytSearchErrorKind(400, { error: { errors: [{ reason: 'keyInvalid' }] } }), 'key');
+  assert.equal(ytSearchErrorKind(500, null), 'http');
+});
+
+test('YouTube search maps results, batches durations, and surfaces quota errors', async () => {
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    if (url.includes('/search?')) return { ok: true, status: 200, json: async () => ({ items: [
+      { id: { videoId: 'abc12345678' }, snippet: { title: 'Song &amp; Dance', channelTitle: 'Chan &lt;One&gt;', thumbnails: { high: { url: 'https://i.ytimg.com/vi/abc12345678/hqdefault.jpg' } } } },
+      { id: { videoId: 'xyz98765432' }, snippet: { title: 'Second', channelTitle: 'Two', thumbnails: {} } },
+    ] }) };
+    return { ok: true, status: 200, json: async () => ({ items: [
+      { id: 'abc12345678', contentDetails: { duration: 'PT3M25S' } },
+      { id: 'xyz98765432', contentDetails: { duration: 'PT45S' } },
+    ] }) };
+  };
+  const out = await searchYouTube('test query', { fetchImpl, apiKey: 'TESTKEY' });
+  assert.equal(out.length, 2);
+  assert.equal(out[0].title, 'Song & Dance');
+  assert.equal(out[0].channel, 'Chan <One>');
+  assert.equal(out[0].duration, 205);
+  assert.equal(out[1].duration, 45);
+  assert.ok(calls[0].includes('videoCategoryId=10'));
+  assert.ok(calls[1].includes('videos?part=contentDetails'));
+  // cached: second call makes no new requests
+  const before = calls.length;
+  await searchYouTube('test query', { fetchImpl, apiKey: 'TESTKEY' });
+  assert.equal(calls.length, before);
+  // quota path
+  const quotaFetch = async () => ({ ok: false, status: 403, json: async () => ({ error: { errors: [{ reason: 'quotaExceeded' }] } }) });
+  await assert.rejects(() => searchYouTube('quota query', { fetchImpl: quotaFetch, apiKey: 'TESTKEY' }), (e) => e.kind === 'quota');
+  // network path
+  const netFetch = async () => { throw new Error('down'); };
+  await assert.rejects(() => searchYouTube('net query', { fetchImpl: netFetch, apiKey: 'TESTKEY' }), (e) => e.kind === 'network');
+});
 import { parseLrc, activeLineIndex } from '../js/lyrics.js';
 
 const tracks = [
@@ -78,7 +124,17 @@ test('LRC parsing and active line', () => {
   assert.equal(activeLineIndex(lines, 0), -1);
 });
 
-import { isRemoteUrl } from '../js/player.js';
+import { isRemoteUrl, alternateRadioUrl } from '../js/player.js';
+
+test('radio retry rotates SomaFM mirrors and cache-busts other hosts', () => {
+  assert.equal(alternateRadioUrl('https://ice1.somafm.com/groovesalad-128-mp3'), 'https://ice2.somafm.com/groovesalad-128-mp3');
+  assert.equal(alternateRadioUrl('https://ice2.somafm.com/dronezone-128-mp3'), 'https://ice3.somafm.com/dronezone-128-mp3');
+  assert.equal(alternateRadioUrl('https://ice3.somafm.com/lush-128-mp3'), 'https://ice1.somafm.com/lush-128-mp3');
+  assert.equal(alternateRadioUrl('https://stream.radioparadise.com/mp3-192'), 'https://stream.radioparadise.com/mp3-192?keioRetry=1');
+  assert.equal(alternateRadioUrl('https://example.com/s?x=1'), 'https://example.com/s?x=1&keioRetry=1');
+  assert.equal(alternateRadioUrl(''), null);
+  assert.equal(alternateRadioUrl(null), null);
+});
 
 test('remote URL routing: cross-origin http(s) uses plain element path', () => {
   const origin = 'https://mmedrahmath.github.io';
@@ -101,5 +157,7 @@ test('generated cover art is deterministic and track-specific', () => {
   assert.equal(a, b);
   assert.notEqual(a, c);
   assert.ok(a.startsWith('data:image/svg+xml,'));
-  assert.ok(decodeURIComponent(a).includes('>A</text>'));
+  assert.ok(decodeURIComponent(a).includes('>Alpha</text>'));
+  assert.ok(decodeURIComponent(a).includes('ASHA'));
+  assert.ok(!decodeURIComponent(a).includes("font-size='46'"));
 });

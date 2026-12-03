@@ -20,6 +20,19 @@ const EQ_FREQS = [60, 230, 910, 3600, 14000];
 
 // True when a track URL is http(s) on a different origin than the page.
 // blob:/data:/relative/same-origin URLs return false (local graph path).
+// Alternate URL for a one-time radio retry: rotate SomaFM mirror
+// hosts (ice1 -> ice2 -> ice3 -> ice1); for other hosts, append a
+// cache-busting query so a wedged connection is not reused.
+export function alternateRadioUrl(url) {
+  if (!url || typeof url !== 'string') return null;
+  const m = url.match(/^(https?:\/\/)ice([123])(\.somafm\.com)(.*)$/i);
+  if (m) {
+    const next = (Number(m[2]) % 3) + 1;
+    return `${m[1]}ice${next}${m[3]}${m[4]}`;
+  }
+  return url + (url.includes('?') ? '&' : '?') + 'keioRetry=1';
+}
+
 export function isRemoteUrl(url, pageOrigin) {
   if (!url || typeof url !== 'string') return false;
   if (/^(blob:|data:)/i.test(url)) return false;
@@ -83,11 +96,14 @@ export class Player {
     this.remoteEl.addEventListener('loadedmetadata', () => { if (this.remoteActive && this.cb.onTime) this.cb.onTime(this.remoteEl.currentTime, this.remoteEl.duration); });
     this.remoteEl.addEventListener('error', () => { if (this.remoteActive && this.backend === 'file' && this.cb.onError) this.cb.onError(new Error('Audio failed to load')); });
     const stall = (el, isActive) => {
-      el.addEventListener('stalled', () => { if (isActive()) this.notifyStall(); });
+      el.addEventListener('stalled', () => { if (isActive() && !el.paused) this.notifyStall(); });
       el.addEventListener('waiting', () => {
         if (!isActive()) return;
         clearTimeout(this._waitTimer);
-        this._waitTimer = setTimeout(() => { if (isActive() && this.playing && el.readyState < 3) this.notifyStall(); }, 6000);
+        // Key off el.paused, not this.playing: while play() is still
+        // pending, paused is already false but this.playing is not yet
+        // true — the old guard made a wedged stream fail silently.
+        this._waitTimer = setTimeout(() => { if (isActive() && !el.paused && el.readyState < 3) this.notifyStall(); }, 6000);
       });
       el.addEventListener('playing', () => { clearTimeout(this._waitTimer); this._stallNotified = false; });
     };
@@ -95,7 +111,7 @@ export class Player {
     stall(this.remoteEl, () => this.remoteActive && this.backend === 'file');
     stall(this.radioEl, () => this.backend === 'radio');
     this.radioEl.addEventListener('timeupdate', () => { if (this.backend === 'radio') this.onTime(this.radioEl.currentTime, Infinity); });
-    this.radioEl.addEventListener('error', () => { if (this.backend === 'radio' && this.cb.onError) this.cb.onError(new Error('Radio stream failed. Check the stream URL and connection.')); });
+    this.radioEl.addEventListener('error', () => this.radioError());
 
     this.listenTimer = setInterval(() => {
       if (this.playing && this.currentTrack) {
@@ -125,25 +141,32 @@ export class Player {
     this._stallNotified = true;
     if (this.cb.onError) this.cb.onError(new Error('Playback stalled — check your connection, then tap play again.'));
   }
-  // After play() resolves, confirm time actually advances; if the
-  // element stays at 0 with no data, surface a visible error state.
-  watchProgress(el) {
+  // Confirm time actually advances; if the element stays put with no
+  // data, surface a visible error state. Armed BEFORE play() settles:
+  // some streams (e.g. certain Icecast mounts) leave the play()
+  // promise pending forever, and a watchdog armed only after the
+  // await would never fire. A pending play() leaves el.paused false,
+  // so pausing stands the watchdog down; this.playing is not used.
+  armProgressWatch(el, onStall) {
     clearTimeout(this._watchTimer);
     const startT = el.currentTime || 0;
     this._watchTimer = setTimeout(() => {
-      if (!this.playing || el.paused || el.ended) return;
+      if (el.paused || el.ended) return;
       if ((el.currentTime || 0) <= startT + 0.05 && el.readyState < 2) {
         this.setPlaying(false);
-        if (this.cb.onError) this.cb.onError(new Error('Playback stalled — check your connection, then tap play again.'));
+        if (onStall) onStall();
+        else if (this.cb.onError) this.cb.onError(new Error('Playback stalled — check your connection, then tap play again.'));
       }
     }, 8000);
   }
   async playElement(el) {
+    this.armProgressWatch(el);
     try {
       await el.play();
       this.setPlaying(true);
-      this.watchProgress(el);
+      this.armProgressWatch(el);
     } catch (e) {
+      clearTimeout(this._watchTimer);
       this.setPlaying(false);
       if (this.cb.onError) this.cb.onError(e && e.name === 'NotAllowedError' ? new Error('Tap play to start playback.') : (e instanceof Error ? e : new Error('Playback failed')));
     }
@@ -273,8 +296,9 @@ export class Player {
   }
 
   stopBackendsExcept(keep) {
+    clearTimeout(this._watchTimer);
     if (keep !== 'file') { this.els.forEach((el) => { try { el.pause(); } catch {} }); try { this.remoteEl.pause(); } catch {} }
-    if (keep !== 'radio') { try { this.radioEl.pause(); this.radioEl.removeAttribute('src'); this.radioEl.load(); } catch {} }
+    if (keep !== 'radio') { this._radioAttempts = 0; this._radioTrack = null; try { this.radioEl.pause(); this.radioEl.removeAttribute('src'); this.radioEl.load(); } catch {} }
     if (keep !== 'youtube' && this.yt) this.yt.pause();
   }
 
@@ -325,11 +349,68 @@ export class Player {
   async loadRadio(track, autoplay) {
     this.backend = 'radio';
     if (!track.streamUrl) { if (this.cb.onError) this.cb.onError(new Error('This radio station has no stream URL.')); this.setPlaying(false); return; }
-    this.radioEl.src = track.streamUrl;
-    this.radioEl.volume = this.volume * this.sleepFade;
-    if (autoplay) await this.playElement(this.radioEl);
-    else this.setPlaying(false);
+    this._radioTrack = track;
+    this._radioAttempts = 0;
+    this.startRadioUrl(track.streamUrl, autoplay);
     if (this.cb.onTime) this.cb.onTime(0, Infinity);
+  }
+
+  // Clean element reset before pointing at a stream: a stale src/load
+  // can leave the element wedged so play() never settles.
+  startRadioUrl(url, autoplay) {
+    const el = this.radioEl;
+    this._radioGen = (this._radioGen || 0) + 1;
+    this._radioResetting = true;
+    try { el.pause(); } catch {}
+    el.removeAttribute('src');
+    el.load();
+    el.preload = 'auto';
+    el.src = url;
+    el.volume = this.volume * this.sleepFade;
+    el.load();
+    // The no-source load() above queues an error event; ignore errors
+    // until this task runs so the reset is not mistaken for a failure.
+    setTimeout(() => { this._radioResetting = false; }, 0);
+    if (autoplay) this.playRadioEl();
+    else this.setPlaying(false);
+  }
+
+  async playRadioEl() {
+    const el = this.radioEl;
+    const gen = this._radioGen;
+    const stalled = () => { if (gen === this._radioGen) this.radioStalled(); };
+    this.armProgressWatch(el, stalled);
+    try {
+      await el.play();
+      if (this.backend !== 'radio' || gen !== this._radioGen) return;
+      this.setPlaying(true);
+      this.armProgressWatch(el, stalled);
+    } catch (e) {
+      if (this.backend !== 'radio' || gen !== this._radioGen || el.paused) return;
+      clearTimeout(this._watchTimer);
+      this.radioStalled();
+    }
+  }
+
+  // One automatic retry on an alternate mirror / cache-busted URL,
+  // then surface the error.
+  radioStalled() {
+    if (this.backend !== 'radio' || !this._radioTrack) return;
+    this._radioAttempts = (this._radioAttempts || 0) + 1;
+    if (this._radioAttempts <= 1) {
+      const alt = alternateRadioUrl(this._radioTrack.streamUrl);
+      if (alt) { this.startRadioUrl(alt, true); return; }
+    }
+    this.setPlaying(false);
+    if (this.cb.onError) this.cb.onError(new Error('Radio stream failed. Check the stream URL and connection.'));
+  }
+
+  radioError() {
+    // A stale error event queued by the reset load() arrives after the
+    // fresh load() has cleared el.error — only act on a live error.
+    if (this.backend !== 'radio' || this._radioResetting || !this.radioEl.src || !this.radioEl.error) return;
+    clearTimeout(this._watchTimer);
+    this.radioStalled();
   }
 
   async loadYouTube(track, autoplay, startAt) {
@@ -378,10 +459,13 @@ export class Player {
       await this.playElement(this.fileEl());
     } else if (this.backend === 'radio') {
       if (!this.radioEl.src) { await this.loadRadio(this.currentTrack, true); return; }
-      await this.playElement(this.radioEl);
+      this._radioTrack = this.currentTrack;
+      this._radioAttempts = 0;
+      await this.playRadioEl();
     } else if (this.backend === 'youtube' && this.yt) { this.yt.play(); this.setPlaying(true); }
   }
   pause() {
+    clearTimeout(this._watchTimer);
     if (this.backend === 'file') this.fileEl().pause();
     else if (this.backend === 'radio') this.radioEl.pause();
     else if (this.backend === 'youtube' && this.yt) this.yt.pause();

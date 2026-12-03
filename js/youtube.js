@@ -1,5 +1,82 @@
 // Keio Music — official YouTube IFrame embed player (original code).
-// Only pasted links/IDs the user provides. No downloading, no ad bypass.
+// Playback is always the official embed. No downloading, no ad bypass.
+// Song search uses the official YouTube Data API v3 with a browser key
+// restricted by HTTP referrer to the Keio site + YouTube Data API v3
+// only, so embedding the key here is the intended pattern.
+export const KEIO_YT_API_KEY = 'AIzaSyC9iBW0pkqurvjkqzVuuM6I7GDjQUYJaOA';
+
+const YT_API = 'https://www.googleapis.com/youtube/v3';
+
+export function decodeEntities(s = '') {
+  return String(s)
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+// ISO 8601 duration (PT1H2M3S) -> seconds.
+export function parseIsoDuration(iso = '') {
+  const m = String(iso).match(/^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/);
+  if (!m) return 0;
+  return (Number(m[1]) || 0) * 86400 + (Number(m[2]) || 0) * 3600 + (Number(m[3]) || 0) * 60 + (Number(m[4]) || 0);
+}
+
+// Classify a Data API failure so the UI can show the right message.
+export function ytSearchErrorKind(status, body) {
+  const reasons = (body && body.error && Array.isArray(body.error.errors) ? body.error.errors : []).map((e) => e.reason);
+  if (reasons.includes('quotaExceeded') || reasons.includes('dailyLimitExceeded')) return 'quota';
+  if (reasons.includes('keyInvalid') || reasons.includes('API_KEY_INVALID') || (body && body.error && body.error.status === 'INVALID_ARGUMENT')) return 'key';
+  if (status === 403 && reasons.includes('forbidden')) return 'key';
+  return 'http';
+}
+
+export class YtSearchError extends Error {
+  constructor(kind, message) { super(message || kind); this.kind = kind; }
+}
+
+const ytCache = new Map(); // normalized query -> results (saves quota)
+
+// Search music videos. Throws YtSearchError with kind quota|key|network|http.
+export async function searchYouTube(query, { fetchImpl = fetch, apiKey = KEIO_YT_API_KEY } = {}) {
+  const q = String(query || '').trim();
+  if (!apiKey) throw new YtSearchError('key', 'No YouTube API key configured');
+  if (q.length < 2) return [];
+  const cacheKey = q.toLowerCase();
+  if (ytCache.has(cacheKey)) return ytCache.get(cacheKey);
+  let res;
+  try {
+    res = await fetchImpl(`${YT_API}/search?part=snippet&type=video&videoCategoryId=10&maxResults=20&q=${encodeURIComponent(q)}&key=${apiKey}`);
+  } catch { throw new YtSearchError('network', 'Network error'); }
+  if (!res.ok) {
+    let body = null;
+    try { body = await res.json(); } catch {}
+    throw new YtSearchError(ytSearchErrorKind(res.status, body), `YouTube search failed (${res.status})`);
+  }
+  const data = await res.json();
+  const results = (data.items || []).filter((it) => it.id && it.id.videoId).map((it) => ({
+    youtubeId: it.id.videoId,
+    title: decodeEntities(it.snippet?.title || 'YouTube Video'),
+    channel: decodeEntities(it.snippet?.channelTitle || 'YouTube'),
+    thumb: it.snippet?.thumbnails?.high?.url || it.snippet?.thumbnails?.medium?.url || `https://i.ytimg.com/vi/${it.id.videoId}/hqdefault.jpg`,
+    duration: 0,
+  }));
+  // Durations in one batched call (1 quota unit); failure is non-fatal.
+  try {
+    const ids = results.map((r) => r.youtubeId).join(',');
+    if (ids) {
+      const vres = await fetchImpl(`${YT_API}/videos?part=contentDetails&id=${ids}&key=${apiKey}`);
+      if (vres.ok) {
+        const vdata = await vres.json();
+        const byId = new Map((vdata.items || []).map((v) => [v.id, parseIsoDuration(v.contentDetails?.duration)]));
+        results.forEach((r) => { r.duration = byId.get(r.youtubeId) || 0; });
+      }
+    }
+  } catch {}
+  ytCache.set(cacheKey, results);
+  return results;
+}
 
 export function parseYouTubeId(input = '') {
   const s = String(input).trim();
