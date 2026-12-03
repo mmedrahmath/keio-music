@@ -130,22 +130,32 @@ export class YouTubeBackend {
         },
       });
     });
-    this.timer = setInterval(() => {
-      if (!this.ready || !this.cb.onTime) return;
-      const d = this.getDuration();
-      const t = this.getTime();
-      // Ad detection: while an ad plays, getVideoData reports the ad's
-      // video id (not the song's) and/or the duration is the ad's.
-      // Report song time 0 (not ad time) so progress never runs ahead.
-      let curId = '';
-      try { curId = this.player.getVideoData ? (this.player.getVideoData().video_id || '') : ''; } catch {}
-      const idMismatch = !!(curId && this.loadedId && curId !== this.loadedId);
-      const durMismatch = this.expectedDuration > 0 && d > 0 && Math.abs(d - this.expectedDuration) > 3;
-      const inAd = idMismatch || durMismatch;
-      if (inAd !== this.adState) { this.adState = inAd; if (this.cb.onAd) this.cb.onAd(inAd); }
-      if (inAd) this.cb.onTime(0, this.expectedDuration);
-      else this.cb.onTime(t, d || this.expectedDuration || 0);
-    }, 500);
+    this.timer = setInterval(() => this._tick(), 500);
+  }
+  _tick() {
+    if (!this.ready || !this.cb.onTime) return;
+    const d = this.getDuration();
+    const t = this.getTime();
+    // Ad detection: while an ad plays, getVideoData reports the ad's
+    // video id (not the song's) and/or the duration is the ad's.
+    // Report song time 0 (not ad time) so progress never runs ahead.
+    let curId = '';
+    try { curId = this.player.getVideoData ? (this.player.getVideoData().video_id || '') : ''; } catch {}
+    const idMismatch = !!(curId && this.loadedId && curId !== this.loadedId);
+    const durMismatch = this.expectedDuration > 0 && d > 0 && Math.abs(d - this.expectedDuration) > 3;
+    const inAd = idMismatch || durMismatch;
+    if (inAd !== this.adState) {
+      this.adState = inAd;
+      // Auto-mute ads with the official player controls; restore the
+      // user's volume the moment the song itself starts.
+      try {
+        if (inAd) { if (this.player.mute) this.player.mute(); }
+        else { if (this.player.unMute) this.player.unMute(); this.setVolume(this.volume01 ?? 1); }
+      } catch {}
+      if (this.cb.onAd) this.cb.onAd(inAd);
+    }
+    if (inAd) this.cb.onTime(0, this.expectedDuration);
+    else this.cb.onTime(t, d || this.expectedDuration || 0);
   }
   onState(e) {
     const YT = window.YT;
@@ -193,6 +203,7 @@ export class YouTubeBackend {
     this.expectedDuration = Number(expectedDuration) || 0;
     this.loadedId = id;
     this.adState = false;
+    try { if (this.player && this.player.unMute) this.player.unMute(); } catch {}
     this.wantAutoplay = !!autoplay;
     this._retries = 0;
     this.clearPlayRetries();
@@ -206,7 +217,7 @@ export class YouTubeBackend {
   stop() { if (this.ready) this.player.stopVideo(); }
   seek(sec) { if (this.ready) this.player.seekTo(sec, true); }
   setRate(rate) { if (this.ready && this.player.setPlaybackRate) this.player.setPlaybackRate(rate); }
-  setVolume(v01) { if (this.ready) this.player.setVolume(Math.round(v01 * 100)); }
+  setVolume(v01) { this.volume01 = v01; if (this.ready) this.player.setVolume(Math.round(v01 * 100)); }
   getTime() { return this.ready && this.player.getCurrentTime ? this.player.getCurrentTime() : 0; }
   getDuration() { return this.ready && this.player.getDuration ? this.player.getDuration() : 0; }
   getTitle() {

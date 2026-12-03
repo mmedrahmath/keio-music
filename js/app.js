@@ -12,7 +12,7 @@ import { icon, hydrateIcons } from './icons.js';
 
 // Version marker set at module load (before boot) so support checks can
 // tell which code a failing device actually ran.
-const KEIO_VERSION = '3.6';
+const KEIO_VERSION = '3.7';
 document.documentElement.dataset.keioVersion = KEIO_VERSION;
 
 const $ = (id) => document.getElementById(id);
@@ -47,7 +47,7 @@ const player = new Player({
   onTrack: (track) => onTrackChanged(track),
   onPlayState: (p) => syncPlayButtons(p),
   onTime: (t, d) => onTime(t, d),
-  onAd: (isAd) => { adPlaying = isAd; if (isAd) toast('Ad playing — your song starts right after'); },
+  onAd: (isAd) => { adPlaying = isAd; if (isAd) toast('Ad playing (muted) — your song starts right after'); },
   onBuffering: (b) => { $('ytWrap').classList.toggle('buffering', !!b); },
   onAutoplayBlocked: () => toast('Tap play to start the song'),
   onQueue: () => { renderQueue(); renderQueueSheet(); },
