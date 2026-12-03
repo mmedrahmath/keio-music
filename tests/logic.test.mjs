@@ -77,3 +77,17 @@ test('LRC parsing and active line', () => {
   assert.equal(activeLineIndex(lines, 6), 1);
   assert.equal(activeLineIndex(lines, 0), -1);
 });
+
+import { isRemoteUrl } from '../js/player.js';
+
+test('remote URL routing: cross-origin http(s) uses plain element path', () => {
+  const origin = 'https://mmedrahmath.github.io';
+  assert.equal(isRemoteUrl('https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3', origin), true);
+  assert.equal(isRemoteUrl('http://example.com/a.mp3', origin), true);
+  assert.equal(isRemoteUrl('blob:https://mmedrahmath.github.io/1234', origin), false);
+  assert.equal(isRemoteUrl('data:audio/mpeg;base64,AAAA', origin), false);
+  assert.equal(isRemoteUrl('https://mmedrahmath.github.io/keio-music/song.mp3', origin), false);
+  assert.equal(isRemoteUrl('/keio-music/song.mp3', origin), false);
+  assert.equal(isRemoteUrl('', origin), false);
+  assert.equal(isRemoteUrl(null, origin), false);
+});

@@ -1,6 +1,10 @@
 // Keio Music — playback engine (original code).
-// File/demo playback uses two audio elements with a Web Audio graph
+// Local files use two audio elements with a Web Audio graph
 // (gain crossfade, 5-band EQ, compressor normalization, analyser).
+// Remote http(s) tracks (e.g. demo MP3s) play on a plain element with
+// no crossOrigin and no Web Audio routing: hosts without CORS headers
+// would otherwise block the load, and a non-CORS cross-origin source
+// routed through Web Audio outputs silence.
 // Radio uses a plain element. YouTube uses the official embed backend.
 import { YouTubeBackend } from './youtube.js';
 
@@ -13,6 +17,19 @@ export const EQ_PRESETS = {
   Soft: [2, 1, 0, 1, 2],
 };
 const EQ_FREQS = [60, 230, 910, 3600, 14000];
+
+// True when a track URL is http(s) on a different origin than the page.
+// blob:/data:/relative/same-origin URLs return false (local graph path).
+export function isRemoteUrl(url, pageOrigin) {
+  if (!url || typeof url !== 'string') return false;
+  if (/^(blob:|data:)/i.test(url)) return false;
+  try {
+    const base = pageOrigin || 'http://localhost';
+    const u = new URL(url, base);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    return u.origin !== new URL(base).origin;
+  } catch { return false; }
+}
 
 export class Player {
   constructor(callbacks = {}, opts = {}) {
@@ -42,6 +59,11 @@ export class Player {
       return a;
     });
     this.activeEl = 0;
+    this.remoteActive = false;
+    this.remoteEl = new Audio();
+    this.remoteEl.preload = 'auto';
+    this.remoteEl.style.display = 'none';
+    document.body.appendChild(this.remoteEl);
     this.radioEl = new Audio();
     this.radioEl.preload = 'none';
     this.radioEl.style.display = 'none';
@@ -51,11 +73,15 @@ export class Player {
     this.yt = null;
 
     this.els.forEach((el, i) => {
-      el.addEventListener('timeupdate', () => { if (i === this.activeEl && this.backend === 'file') this.onTime(el.currentTime, el.duration); });
-      el.addEventListener('ended', () => { if (i === this.activeEl && this.backend === 'file') this.onEnded(); });
-      el.addEventListener('loadedmetadata', () => { if (i === this.activeEl && this.cb.onTime) this.cb.onTime(el.currentTime, el.duration); });
-      el.addEventListener('error', () => { if (i === this.activeEl && this.cb.onError) this.cb.onError(new Error('Audio failed to load')); });
+      el.addEventListener('timeupdate', () => { if (i === this.activeEl && !this.remoteActive && this.backend === 'file') this.onTime(el.currentTime, el.duration); });
+      el.addEventListener('ended', () => { if (i === this.activeEl && !this.remoteActive && this.backend === 'file') this.onEnded(); });
+      el.addEventListener('loadedmetadata', () => { if (i === this.activeEl && !this.remoteActive && this.cb.onTime) this.cb.onTime(el.currentTime, el.duration); });
+      el.addEventListener('error', () => { if (i === this.activeEl && !this.remoteActive && this.cb.onError) this.cb.onError(new Error('Audio failed to load')); });
     });
+    this.remoteEl.addEventListener('timeupdate', () => { if (this.remoteActive && this.backend === 'file') this.onTime(this.remoteEl.currentTime, this.remoteEl.duration); });
+    this.remoteEl.addEventListener('ended', () => { if (this.remoteActive && this.backend === 'file') this.onEnded(); });
+    this.remoteEl.addEventListener('loadedmetadata', () => { if (this.remoteActive && this.cb.onTime) this.cb.onTime(this.remoteEl.currentTime, this.remoteEl.duration); });
+    this.remoteEl.addEventListener('error', () => { if (this.remoteActive && this.backend === 'file' && this.cb.onError) this.cb.onError(new Error('Audio failed to load')); });
     this.radioEl.addEventListener('timeupdate', () => { if (this.backend === 'radio') this.onTime(this.radioEl.currentTime, Infinity); });
     this.radioEl.addEventListener('error', () => { if (this.backend === 'radio' && this.cb.onError) this.cb.onError(new Error('Radio stream failed. Check the stream URL and connection.')); });
 
@@ -100,7 +126,8 @@ export class Player {
     } catch { this.graphOk = false; }
     return this.graphOk;
   }
-  getAnalyser() { return this.graphOk ? this.analyser : null; }
+  getAnalyser() { return this.graphOk && !this.remoteActive ? this.analyser : null; }
+  fileEl() { return this.remoteActive ? this.remoteEl : this.els[this.activeEl]; }
   setEq(bands = [0, 0, 0, 0, 0]) {
     this.eqBands = bands;
     if (!this.graphOk) return;
@@ -129,7 +156,7 @@ export class Player {
   }
   setVolume(v) {
     this.volume = Math.max(0, Math.min(1, v));
-    if (this.backend === 'file') this.applyGain(this.activeEl, 1);
+    if (this.backend === 'file') { if (this.remoteActive) this.remoteEl.volume = this.volume * this.sleepFade; else this.applyGain(this.activeEl, 1); }
     if (this.backend === 'radio') this.radioEl.volume = this.volume * this.sleepFade;
     if (this.backend === 'youtube' && this.yt) this.yt.setVolume(this.volume * this.sleepFade);
   }
@@ -193,7 +220,7 @@ export class Player {
   }
 
   stopBackendsExcept(keep) {
-    if (keep !== 'file') this.els.forEach((el) => { try { el.pause(); } catch {} });
+    if (keep !== 'file') { this.els.forEach((el) => { try { el.pause(); } catch {} }); try { this.remoteEl.pause(); } catch {} }
     if (keep !== 'radio') { try { this.radioEl.pause(); this.radioEl.removeAttribute('src'); this.radioEl.load(); } catch {} }
     if (keep !== 'youtube' && this.yt) this.yt.pause();
   }
@@ -202,9 +229,30 @@ export class Player {
 
   loadFile(track, autoplay, startAt, elIndex) {
     this.backend = 'file';
+    const url = this.trackUrl(track);
+    if (isRemoteUrl(url, window.location.origin)) {
+      // Remote track: plain element, no crossOrigin, no Web Audio graph.
+      this.remoteActive = true;
+      this.els.forEach((e) => { try { e.pause(); } catch {} });
+      const el = this.remoteEl;
+      el.src = url;
+      el.playbackRate = this.speed;
+      el.volume = this.volume * this.sleepFade;
+      const onMeta = () => {
+        el.removeEventListener('loadedmetadata', onMeta);
+        if (startAt > 0 && Number.isFinite(el.duration)) el.currentTime = Math.min(startAt, Math.max(0, el.duration - 1));
+        if (this.cb.onTime) this.cb.onTime(el.currentTime, el.duration);
+      };
+      el.addEventListener('loadedmetadata', onMeta);
+      if (autoplay) el.play().then(() => this.setPlaying(true)).catch((e) => { if (this.cb.onError) this.cb.onError(e); });
+      else this.setPlaying(false);
+      return;
+    }
+    this.remoteActive = false;
+    try { this.remoteEl.pause(); this.remoteEl.removeAttribute('src'); this.remoteEl.load(); } catch {}
     this.ensureGraph();
     const el = this.els[elIndex];
-    el.src = this.trackUrl(track);
+    el.src = url;
     el.playbackRate = this.speed;
     const onMeta = () => {
       el.removeEventListener('loadedmetadata', onMeta);
@@ -271,13 +319,13 @@ export class Player {
   }
   async play() {
     if (!this.currentTrack) return;
-    if (this.backend === 'file') { this.ensureGraph(); await this.els[this.activeEl].play().catch((e) => this.cb.onError && this.cb.onError(e)); }
+    if (this.backend === 'file') { if (!this.remoteActive) this.ensureGraph(); await this.fileEl().play().catch((e) => this.cb.onError && this.cb.onError(e)); }
     else if (this.backend === 'radio') { if (!this.radioEl.src) { this.loadRadio(this.currentTrack, true); return; } await this.radioEl.play().catch((e) => this.cb.onError && this.cb.onError(e)); }
     else if (this.backend === 'youtube' && this.yt) this.yt.play();
     this.setPlaying(true);
   }
   pause() {
-    if (this.backend === 'file') this.els[this.activeEl].pause();
+    if (this.backend === 'file') this.fileEl().pause();
     else if (this.backend === 'radio') this.radioEl.pause();
     else if (this.backend === 'youtube' && this.yt) this.yt.pause();
     this.setPlaying(false);
@@ -295,21 +343,22 @@ export class Player {
     this.loadCurrent(true);
   }
   seek(sec) {
-    if (this.backend === 'file') { const el = this.els[this.activeEl]; if (Number.isFinite(el.duration)) el.currentTime = Math.max(0, Math.min(sec, el.duration)); }
+    if (this.backend === 'file') { const el = this.fileEl(); if (Number.isFinite(el.duration)) el.currentTime = Math.max(0, Math.min(sec, el.duration)); }
     else if (this.backend === 'youtube' && this.yt) this.yt.seek(sec);
   }
   setSpeed(rate) {
     this.speed = rate;
     this.els.forEach((el) => { el.playbackRate = rate; });
+    this.remoteEl.playbackRate = rate;
     if (this.yt) this.yt.setRate(rate);
   }
   getTime() {
-    if (this.backend === 'file') return this.els[this.activeEl].currentTime || 0;
+    if (this.backend === 'file') return this.fileEl().currentTime || 0;
     if (this.backend === 'youtube' && this.yt) return this.yt.getTime();
     return this.radioEl.currentTime || 0;
   }
   getDuration() {
-    if (this.backend === 'file') return this.els[this.activeEl].duration || 0;
+    if (this.backend === 'file') return this.fileEl().duration || 0;
     if (this.backend === 'youtube' && this.yt) return this.yt.getDuration();
     return Infinity;
   }
@@ -323,11 +372,12 @@ export class Player {
       return;
     }
     // Crossfade into the next file track.
-    if (this.backend === 'file' && this.playing && !this.transitioning && this.crossfadeSeconds > 0
+    if (this.backend === 'file' && !this.remoteActive && this.playing && !this.transitioning && this.crossfadeSeconds > 0
       && Number.isFinite(d) && d > 0 && d - t <= this.crossfadeSeconds && this.repeat !== 'one') {
       const n = this.nextIndex(true);
       const nextTrack = this.queue[n];
-      if (n >= 0 && nextTrack && nextTrack.source !== 'youtube' && nextTrack.source !== 'radio') this.startCrossfade(n);
+      if (n >= 0 && nextTrack && nextTrack.source !== 'youtube' && nextTrack.source !== 'radio'
+        && !isRemoteUrl(this.trackUrl(nextTrack), window.location.origin)) this.startCrossfade(n);
     }
   }
 
@@ -384,7 +434,7 @@ export class Player {
     this.applySleepFade();
   }
   applySleepFade() {
-    if (this.backend === 'file') this.applyGain(this.activeEl, 1);
+    if (this.backend === 'file') { if (this.remoteActive) this.remoteEl.volume = this.volume * this.sleepFade; else this.applyGain(this.activeEl, 1); }
     if (this.backend === 'radio') this.radioEl.volume = this.volume * this.sleepFade;
     if (this.backend === 'youtube' && this.yt) this.yt.setVolume(this.volume * this.sleepFade);
   }
