@@ -1,7 +1,7 @@
 // Keio Music service worker — caches the app shell for offline open.
 // Audio streams and API calls are never cached here.
 // Bump CACHE on every release so returning browsers pick up new code.
-const CACHE = 'keio-music-v4';
+const CACHE = 'keio-music-v5';
 const SHELL = [
   '.', 'index.html', 'css/app.css',
   'js/app.js', 'js/icons.js', 'js/player.js', 'js/library.js', 'js/lyrics.js', 'js/roman.js',

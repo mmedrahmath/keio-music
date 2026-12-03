@@ -580,6 +580,7 @@ function onTrackChanged(track) {
   syncLikeButtons(track);
   const yt = $('ytWrap');
   yt.hidden = track.source !== 'youtube';
+  pa.classList.toggle('yt', track.source === 'youtube');
   $('segVideo').disabled = track.source !== 'youtube';
   if (track.source !== 'youtube' && playerSeg === 'video') setPlayerSeg('song');
   yt.classList.toggle('expanded', !$('playerView').hidden && playerSeg === 'video');
@@ -1519,4 +1520,12 @@ function bindUI() {
   });
 }
 
-boot().catch((err) => { console.error(err); toast('Keio Music failed to start. Please refresh.'); });
+boot().then(() => { try { sessionStorage.removeItem('keio-boot-retry'); } catch {} }).catch((err) => {
+  console.error(err);
+  // A service-worker update can briefly mix old/new files and fail the
+  // first boot; one automatic reload lands on a consistent version.
+  try {
+    if (!sessionStorage.getItem('keio-boot-retry')) { sessionStorage.setItem('keio-boot-retry', '1'); location.reload(); return; }
+  } catch {}
+  toast('Keio Music failed to start. Please refresh.');
+});

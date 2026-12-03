@@ -111,6 +111,7 @@ export class Player {
     stall(this.remoteEl, () => this.remoteActive && this.backend === 'file');
     stall(this.radioEl, () => this.backend === 'radio');
     this.radioEl.addEventListener('timeupdate', () => { if (this.backend === 'radio') this.onTime(this.radioEl.currentTime, Infinity); });
+    this.radioEl.addEventListener('playing', () => { if (this.backend === 'radio' && this._radioWantPlay) this.setPlaying(true); });
     this.radioEl.addEventListener('error', () => this.radioError());
 
     this.listenTimer = setInterval(() => {
@@ -298,7 +299,7 @@ export class Player {
   stopBackendsExcept(keep) {
     clearTimeout(this._watchTimer);
     if (keep !== 'file') { this.els.forEach((el) => { try { el.pause(); } catch {} }); try { this.remoteEl.pause(); } catch {} }
-    if (keep !== 'radio') { this._radioAttempts = 0; this._radioTrack = null; try { this.radioEl.pause(); this.radioEl.removeAttribute('src'); this.radioEl.load(); } catch {} }
+    if (keep !== 'radio') { this._radioAttempts = 0; this._radioTrack = null; this._radioWantPlay = false; clearInterval(this._radioWatch); try { this.radioEl.pause(); this.radioEl.removeAttribute('src'); this.radioEl.load(); } catch {} }
     if (keep !== 'youtube' && this.yt) this.yt.pause();
   }
 
@@ -361,35 +362,73 @@ export class Player {
     const el = this.radioEl;
     this._radioGen = (this._radioGen || 0) + 1;
     this._radioResetting = true;
+    this._radioWantPlay = !!autoplay;
     try { el.pause(); } catch {}
-    el.removeAttribute('src');
-    el.load();
     el.preload = 'auto';
     el.src = url;
     el.volume = this.volume * this.sleepFade;
     el.load();
-    // The no-source load() above queues an error event; ignore errors
+    // The load() above can queue a stale error event; ignore errors
     // until this task runs so the reset is not mistaken for a failure.
     setTimeout(() => { this._radioResetting = false; }, 0);
     if (autoplay) this.playRadioEl();
     else this.setPlaying(false);
   }
 
+  // Interval watchdog for radio: while the user wants playback, time
+  // must keep advancing. Unlike the one-shot file watch it does not
+  // stand down just because el.paused is true — a rejected play()
+  // leaves paused true, and that silent state is exactly the failure
+  // this watch exists to catch. User intent (_radioWantPlay), not
+  // el.paused, decides whether a stall counts.
+  armRadioWatch(gen) {
+    clearInterval(this._radioWatch);
+    let lastT = this.radioEl.currentTime || 0;
+    let stallSec = 0;
+    this._radioWatch = setInterval(() => {
+      if (this.backend !== 'radio' || gen !== this._radioGen || !this._radioWantPlay) { clearInterval(this._radioWatch); return; }
+      const el = this.radioEl;
+      const t = el.currentTime || 0;
+      if (t > lastT + 0.05) { lastT = t; stallSec = 0; if (!this.playing) this.setPlaying(true); return; }
+      if (el.readyState >= 3 && !el.paused) { stallSec = 0; return; }
+      stallSec += 2;
+      if (stallSec >= 10) { clearInterval(this._radioWatch); this.radioStalled(); }
+    }, 2000);
+  }
+
   async playRadioEl() {
     const el = this.radioEl;
     const gen = this._radioGen;
-    const stalled = () => { if (gen === this._radioGen) this.radioStalled(); };
-    this.armProgressWatch(el, stalled);
-    try {
-      await el.play();
-      if (this.backend !== 'radio' || gen !== this._radioGen) return;
-      this.setPlaying(true);
-      this.armProgressWatch(el, stalled);
-    } catch (e) {
-      if (this.backend !== 'radio' || gen !== this._radioGen || el.paused) return;
-      clearTimeout(this._watchTimer);
+    this._radioWantPlay = true;
+    this.armRadioWatch(gen);
+    let abortRetries = 0;
+    const attempt = () => {
+      let p;
+      try { p = el.play(); } catch (e) { handleReject(e); return; }
+      if (!p || !p.catch) return;
+      p.then(() => {
+        if (this.backend !== 'radio' || gen !== this._radioGen) return;
+        this.setPlaying(true);
+      }).catch(handleReject);
+    };
+    const handleReject = (e) => {
+      if (this.backend !== 'radio' || gen !== this._radioGen || !this._radioWantPlay) return;
+      // A load() racing the play request aborts it; retry the play.
+      if (e && e.name === 'AbortError' && abortRetries < 3) {
+        abortRetries += 1;
+        setTimeout(() => { if (gen === this._radioGen && this._radioWantPlay) attempt(); }, 300);
+        return;
+      }
+      clearInterval(this._radioWatch);
+      if (e && e.name === 'NotAllowedError') {
+        this._radioWantPlay = false;
+        this.setPlaying(false);
+        if (this.cb.onError) this.cb.onError(new Error('Tap play to start playback.'));
+        return;
+      }
       this.radioStalled();
-    }
+    };
+    attempt();
   }
 
   // One automatic retry on an alternate mirror / cache-busted URL,
@@ -402,6 +441,7 @@ export class Player {
       if (alt) { this.startRadioUrl(alt, true); return; }
     }
     this.setPlaying(false);
+    this._radioWantPlay = false;
     if (this.cb.onError) this.cb.onError(new Error('Radio stream failed. Check the stream URL and connection.'));
   }
 
@@ -409,7 +449,7 @@ export class Player {
     // A stale error event queued by the reset load() arrives after the
     // fresh load() has cleared el.error — only act on a live error.
     if (this.backend !== 'radio' || this._radioResetting || !this.radioEl.src || !this.radioEl.error) return;
-    clearTimeout(this._watchTimer);
+    clearInterval(this._radioWatch);
     this.radioStalled();
   }
 
@@ -466,6 +506,8 @@ export class Player {
   }
   pause() {
     clearTimeout(this._watchTimer);
+    clearInterval(this._radioWatch);
+    this._radioWantPlay = false;
     if (this.backend === 'file') this.fileEl().pause();
     else if (this.backend === 'radio') this.radioEl.pause();
     else if (this.backend === 'youtube' && this.yt) this.yt.pause();
