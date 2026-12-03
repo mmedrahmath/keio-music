@@ -1,0 +1,423 @@
+// Keio Music — playback engine (original code).
+// File/demo playback uses two audio elements with a Web Audio graph
+// (gain crossfade, 5-band EQ, compressor normalization, analyser).
+// Radio uses a plain element. YouTube uses the official embed backend.
+import { YouTubeBackend } from './youtube.js';
+
+export const EQ_PRESETS = {
+  Flat: [0, 0, 0, 0, 0],
+  'Bass Boost': [6, 4, 1, 0, 0],
+  Vocal: [-2, 1, 4, 3, 1],
+  Treble: [0, 0, 1, 4, 6],
+  Dance: [5, 2, 0, 2, 4],
+  Soft: [2, 1, 0, 1, 2],
+};
+const EQ_FREQS = [60, 230, 910, 3600, 14000];
+
+export class Player {
+  constructor(callbacks = {}, opts = {}) {
+    this.cb = callbacks;
+    this.ytContainerId = opts.ytContainerId || 'ytPlayer';
+    this.queue = [];
+    this.index = -1;
+    this.shuffle = false;
+    this.repeat = 'off'; // off | all | one
+    this.playing = false;
+    this.speed = 1;
+    this.volume = 1;
+    this.sleepFade = 1;
+    this.crossfadeSeconds = 4;
+    this.backend = 'file'; // file | radio | youtube
+    this.transitioning = false;
+    this.clipEndAt = null;
+    this.listenAccum = 0;
+    this.currentTrack = null;
+
+    this.els = [0, 1].map(() => {
+      const a = new Audio();
+      a.crossOrigin = 'anonymous';
+      a.preload = 'auto';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      return a;
+    });
+    this.activeEl = 0;
+    this.radioEl = new Audio();
+    this.radioEl.preload = 'none';
+    this.radioEl.style.display = 'none';
+    document.body.appendChild(this.radioEl);
+
+    this.ctx = null; this.gains = []; this.eqFilters = []; this.compressor = null; this.analyser = null; this.graphOk = false;
+    this.yt = null;
+
+    this.els.forEach((el, i) => {
+      el.addEventListener('timeupdate', () => { if (i === this.activeEl && this.backend === 'file') this.onTime(el.currentTime, el.duration); });
+      el.addEventListener('ended', () => { if (i === this.activeEl && this.backend === 'file') this.onEnded(); });
+      el.addEventListener('loadedmetadata', () => { if (i === this.activeEl && this.cb.onTime) this.cb.onTime(el.currentTime, el.duration); });
+      el.addEventListener('error', () => { if (i === this.activeEl && this.cb.onError) this.cb.onError(new Error('Audio failed to load')); });
+    });
+    this.radioEl.addEventListener('timeupdate', () => { if (this.backend === 'radio') this.onTime(this.radioEl.currentTime, Infinity); });
+    this.radioEl.addEventListener('error', () => { if (this.backend === 'radio' && this.cb.onError) this.cb.onError(new Error('Radio stream failed. Check the stream URL and connection.')); });
+
+    this.listenTimer = setInterval(() => {
+      if (this.playing && this.currentTrack) {
+        this.listenAccum += 1;
+        if (this.listenAccum >= 15) this.flushListen();
+      }
+      this.checkSleep();
+    }, 1000);
+    this.setupMediaSession();
+  }
+
+  // ---------- Web Audio graph ----------
+  ensureGraph() {
+    if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume(); return this.graphOk; }
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return false;
+      this.ctx = new AC();
+      this.analyser = this.ctx.createAnalyser();
+      this.analyser.fftSize = 256;
+      this.compressor = this.ctx.createDynamicsCompressor();
+      this.compressor.threshold.value = 0; this.compressor.ratio.value = 1;
+      this.eqFilters = EQ_FREQS.map((f) => {
+        const b = this.ctx.createBiquadFilter();
+        b.type = 'peaking'; b.frequency.value = f; b.Q.value = 1; b.gain.value = 0;
+        return b;
+      });
+      let node = this.eqFilters[0];
+      for (let i = 1; i < this.eqFilters.length; i++) { node.connect(this.eqFilters[i]); node = this.eqFilters[i]; }
+      node.connect(this.compressor);
+      this.compressor.connect(this.analyser);
+      this.analyser.connect(this.ctx.destination);
+      this.gains = this.els.map((el) => {
+        const src = this.ctx.createMediaElementSource(el);
+        const g = this.ctx.createGain(); g.gain.value = 0;
+        src.connect(g); g.connect(this.eqFilters[0]);
+        return g;
+      });
+      this.graphOk = true;
+    } catch { this.graphOk = false; }
+    return this.graphOk;
+  }
+  getAnalyser() { return this.graphOk ? this.analyser : null; }
+  setEq(bands = [0, 0, 0, 0, 0]) {
+    this.eqBands = bands;
+    if (!this.graphOk) return;
+    bands.forEach((g, i) => { if (this.eqFilters[i]) this.eqFilters[i].gain.value = Math.max(-12, Math.min(12, Number(g) || 0)); });
+  }
+  setNormalize(on) {
+    this.normalize = !!on;
+    if (!this.graphOk || !this.compressor) return;
+    this.compressor.threshold.value = on ? -18 : 0;
+    this.compressor.ratio.value = on ? 4 : 1;
+    this.compressor.attack.value = 0.003;
+    this.compressor.release.value = 0.25;
+  }
+  applyGain(elIndex, value, rampSec = 0) {
+    const v = Math.max(0, Math.min(1, value)) * this.volume * this.sleepFade;
+    if (this.graphOk && this.gains[elIndex]) {
+      const g = this.gains[elIndex].gain;
+      const now = this.ctx.currentTime;
+      g.cancelScheduledValues(now);
+      g.setValueAtTime(g.value, now);
+      if (rampSec > 0) g.linearRampToValueAtTime(v, now + rampSec); else g.setValueAtTime(v, now);
+      this.els[elIndex].volume = 1;
+    } else {
+      this.els[elIndex].volume = v;
+    }
+  }
+  setVolume(v) {
+    this.volume = Math.max(0, Math.min(1, v));
+    if (this.backend === 'file') this.applyGain(this.activeEl, 1);
+    if (this.backend === 'radio') this.radioEl.volume = this.volume * this.sleepFade;
+    if (this.backend === 'youtube' && this.yt) this.yt.setVolume(this.volume * this.sleepFade);
+  }
+
+  // ---------- Queue ----------
+  setQueue(tracks, startIndex = 0, autoplay = true) {
+    this.queue = [...tracks];
+    this.index = Math.max(0, Math.min(startIndex, this.queue.length - 1));
+    this.emitQueue();
+    if (this.queue.length) this.loadCurrent(autoplay);
+  }
+  addToQueue(track) { this.queue.push(track); this.emitQueue(); }
+  playNext(track) { this.queue.splice(this.index + 1, 0, track); this.emitQueue(); }
+  removeFromQueue(i) {
+    if (i === this.index) return;
+    this.queue.splice(i, 1);
+    if (i < this.index) this.index--;
+    this.emitQueue();
+  }
+  moveQueue(from, to) {
+    if (from === to || from < 0 || to < 0 || from >= this.queue.length || to >= this.queue.length) return;
+    const [item] = this.queue.splice(from, 1);
+    this.queue.splice(to, 0, item);
+    if (this.index === from) this.index = to;
+    else if (from < this.index && to >= this.index) this.index--;
+    else if (from > this.index && to <= this.index) this.index++;
+    this.emitQueue();
+  }
+  emitQueue() { if (this.cb.onQueue) this.cb.onQueue(this.queue, this.index); }
+  setShuffle(on) { this.shuffle = !!on; }
+  cycleRepeat() { this.repeat = this.repeat === 'off' ? 'all' : this.repeat === 'all' ? 'one' : 'off'; return this.repeat; }
+
+  nextIndex(auto = false) {
+    if (!this.queue.length) return -1;
+    if (auto && this.repeat === 'one') return this.index;
+    if (this.shuffle && this.queue.length > 1) {
+      let n = this.index;
+      while (n === this.index) n = Math.floor(Math.random() * this.queue.length);
+      return n;
+    }
+    const n = this.index + 1;
+    if (n >= this.queue.length) return this.repeat === 'all' || !auto ? 0 : -1;
+    return n;
+  }
+
+  async loadCurrent(autoplay = true, startAt = 0) {
+    const track = this.queue[this.index];
+    if (!track) return;
+    this.flushListen();
+    this.currentTrack = track;
+    this.clipEndAt = null;
+    this.stopBackendsExcept(track.source === 'youtube' ? 'youtube' : track.source === 'radio' ? 'radio' : 'file');
+    if (this.cb.onTrack) this.cb.onTrack(track, this.index);
+    this.updateMediaSession(track);
+    try {
+      if (track.source === 'youtube') await this.loadYouTube(track, autoplay, startAt);
+      else if (track.source === 'radio') this.loadRadio(track, autoplay);
+      else this.loadFile(track, autoplay, startAt, this.activeEl);
+    } catch (err) { if (this.cb.onError) this.cb.onError(err); }
+    this.emitQueue();
+  }
+
+  stopBackendsExcept(keep) {
+    if (keep !== 'file') this.els.forEach((el) => { try { el.pause(); } catch {} });
+    if (keep !== 'radio') { try { this.radioEl.pause(); this.radioEl.removeAttribute('src'); this.radioEl.load(); } catch {} }
+    if (keep !== 'youtube' && this.yt) this.yt.pause();
+  }
+
+  trackUrl(track) { return track.objectUrl || track.url || track.streamUrl || ''; }
+
+  loadFile(track, autoplay, startAt, elIndex) {
+    this.backend = 'file';
+    this.ensureGraph();
+    const el = this.els[elIndex];
+    el.src = this.trackUrl(track);
+    el.playbackRate = this.speed;
+    const onMeta = () => {
+      el.removeEventListener('loadedmetadata', onMeta);
+      if (startAt > 0 && Number.isFinite(el.duration)) el.currentTime = Math.min(startAt, Math.max(0, el.duration - 1));
+      if (this.cb.onTime) this.cb.onTime(el.currentTime, el.duration);
+    };
+    el.addEventListener('loadedmetadata', onMeta);
+    this.applyGain(elIndex, 1);
+    const other = 1 - elIndex;
+    this.applyGain(other, 0);
+    try { this.els[other].pause(); } catch {}
+    if (autoplay) el.play().then(() => this.setPlaying(true)).catch((e) => { if (this.cb.onError) this.cb.onError(e); });
+    else this.setPlaying(false);
+  }
+
+  loadRadio(track, autoplay) {
+    this.backend = 'radio';
+    if (!track.streamUrl) { if (this.cb.onError) this.cb.onError(new Error('This radio station has no stream URL.')); this.setPlaying(false); return; }
+    this.radioEl.src = track.streamUrl;
+    this.radioEl.volume = this.volume * this.sleepFade;
+    if (autoplay) this.radioEl.play().then(() => this.setPlaying(true)).catch((e) => { if (this.cb.onError) this.cb.onError(e); });
+    else this.setPlaying(false);
+    if (this.cb.onTime) this.cb.onTime(0, Infinity);
+  }
+
+  async loadYouTube(track, autoplay, startAt) {
+    this.backend = 'youtube';
+    if (!this.yt) {
+      this.yt = new YouTubeBackend(this.ytContainerId, {
+        onEnded: () => { if (this.backend === 'youtube') this.onEnded(); },
+        onPlay: () => { if (this.backend === 'youtube') this.setPlaying(true); },
+        onPause: () => { if (this.backend === 'youtube') this.setPlaying(false); },
+        onTime: (t, d) => { if (this.backend === 'youtube') this.onTime(t, d); },
+        onError: (e) => { if (this.cb.onError) this.cb.onError(new Error('YouTube playback error. The video may block embedding.')); },
+      });
+      await this.yt.init();
+    }
+    this.yt.load(track.youtubeId, autoplay);
+    if (startAt > 0) setTimeout(() => this.yt.seek(startAt), 800);
+    this.yt.setRate(this.speed);
+    this.yt.setVolume(this.volume * this.sleepFade);
+    this.setPlaying(!!autoplay);
+  }
+
+  // Play a short clip (Song Quiz). Emits onClipEnd when finished.
+  playClip(track, startAt = 0, clipSeconds = 5) {
+    this.queue = [track];
+    this.index = 0;
+    this.emitQueue();
+    this.loadCurrent(true, startAt);
+    this.clipEndAt = startAt + clipSeconds;
+  }
+
+  setPlaying(p) {
+    this.playing = p;
+    if (!p) this.flushListen();
+    if (this.cb.onPlayState) this.cb.onPlayState(p);
+    if ('mediaSession' in navigator) navigator.mediaSession.playbackState = p ? 'playing' : 'paused';
+  }
+
+  async toggle() {
+    if (!this.currentTrack && this.queue.length) { this.loadCurrent(true); return; }
+    if (this.playing) this.pause(); else this.play();
+  }
+  async play() {
+    if (!this.currentTrack) return;
+    if (this.backend === 'file') { this.ensureGraph(); await this.els[this.activeEl].play().catch((e) => this.cb.onError && this.cb.onError(e)); }
+    else if (this.backend === 'radio') { if (!this.radioEl.src) { this.loadRadio(this.currentTrack, true); return; } await this.radioEl.play().catch((e) => this.cb.onError && this.cb.onError(e)); }
+    else if (this.backend === 'youtube' && this.yt) this.yt.play();
+    this.setPlaying(true);
+  }
+  pause() {
+    if (this.backend === 'file') this.els[this.activeEl].pause();
+    else if (this.backend === 'radio') this.radioEl.pause();
+    else if (this.backend === 'youtube' && this.yt) this.yt.pause();
+    this.setPlaying(false);
+  }
+  next(auto = false) {
+    const n = this.nextIndex(auto);
+    if (n < 0) { this.pause(); return; }
+    this.index = n;
+    this.loadCurrent(true);
+  }
+  prev() {
+    const t = this.getTime();
+    if (t > 3) { this.seek(0); return; }
+    this.index = this.index - 1 < 0 ? this.queue.length - 1 : this.index - 1;
+    this.loadCurrent(true);
+  }
+  seek(sec) {
+    if (this.backend === 'file') { const el = this.els[this.activeEl]; if (Number.isFinite(el.duration)) el.currentTime = Math.max(0, Math.min(sec, el.duration)); }
+    else if (this.backend === 'youtube' && this.yt) this.yt.seek(sec);
+  }
+  setSpeed(rate) {
+    this.speed = rate;
+    this.els.forEach((el) => { el.playbackRate = rate; });
+    if (this.yt) this.yt.setRate(rate);
+  }
+  getTime() {
+    if (this.backend === 'file') return this.els[this.activeEl].currentTime || 0;
+    if (this.backend === 'youtube' && this.yt) return this.yt.getTime();
+    return this.radioEl.currentTime || 0;
+  }
+  getDuration() {
+    if (this.backend === 'file') return this.els[this.activeEl].duration || 0;
+    if (this.backend === 'youtube' && this.yt) return this.yt.getDuration();
+    return Infinity;
+  }
+
+  onTime(t, d) {
+    if (this.cb.onTime) this.cb.onTime(t, d);
+    if (this.clipEndAt != null && t >= this.clipEndAt) {
+      this.clipEndAt = null;
+      this.pause();
+      if (this.cb.onClipEnd) this.cb.onClipEnd();
+      return;
+    }
+    // Crossfade into the next file track.
+    if (this.backend === 'file' && this.playing && !this.transitioning && this.crossfadeSeconds > 0
+      && Number.isFinite(d) && d > 0 && d - t <= this.crossfadeSeconds && this.repeat !== 'one') {
+      const n = this.nextIndex(true);
+      const nextTrack = this.queue[n];
+      if (n >= 0 && nextTrack && nextTrack.source !== 'youtube' && nextTrack.source !== 'radio') this.startCrossfade(n);
+    }
+  }
+
+  startCrossfade(nextIdx) {
+    this.transitioning = true;
+    const fromEl = this.activeEl;
+    const toEl = 1 - fromEl;
+    const cf = Math.max(1, this.crossfadeSeconds);
+    const track = this.queue[nextIdx];
+    this.flushListen();
+    this.index = nextIdx;
+    this.currentTrack = track;
+    if (this.cb.onTrack) this.cb.onTrack(track, this.index);
+    this.updateMediaSession(track);
+    const el = this.els[toEl];
+    el.src = this.trackUrl(track);
+    el.playbackRate = this.speed;
+    this.applyGain(toEl, 0);
+    el.play().then(() => {
+      this.applyGain(toEl, 1, cf);
+      this.applyGain(fromEl, 0, cf);
+      setTimeout(() => {
+        try { this.els[fromEl].pause(); } catch {}
+        this.activeEl = toEl;
+        this.transitioning = false;
+        this.emitQueue();
+      }, cf * 1000);
+      this.activeEl = toEl;
+      this.setPlaying(true);
+      this.emitQueue();
+    }).catch(() => { this.transitioning = false; });
+  }
+
+  onEnded() {
+    if (this.transitioning) return;
+    this.flushListen();
+    if (this.repeat === 'one') { this.seek(0); this.play(); return; }
+    this.next(true);
+  }
+
+  // ---------- Sleep timer ----------
+  setSleep(minutes) {
+    this.sleepEndsAt = minutes ? Date.now() + minutes * 60000 : null;
+    this.sleepFade = 1;
+    this.applySleepFade();
+    return this.sleepEndsAt;
+  }
+  sleepRemainingSec() { return this.sleepEndsAt ? Math.max(0, Math.round((this.sleepEndsAt - Date.now()) / 1000)) : null; }
+  checkSleep() {
+    if (!this.sleepEndsAt) return;
+    const left = (this.sleepEndsAt - Date.now()) / 1000;
+    if (left <= 0) { this.sleepEndsAt = null; this.sleepFade = 1; this.pause(); if (this.cb.onSleepEnd) this.cb.onSleepEnd(); return; }
+    this.sleepFade = left < 10 ? Math.max(0, left / 10) : 1;
+    this.applySleepFade();
+  }
+  applySleepFade() {
+    if (this.backend === 'file') this.applyGain(this.activeEl, 1);
+    if (this.backend === 'radio') this.radioEl.volume = this.volume * this.sleepFade;
+    if (this.backend === 'youtube' && this.yt) this.yt.setVolume(this.volume * this.sleepFade);
+  }
+
+  flushListen() {
+    if (this.currentTrack && this.listenAccum > 0 && this.cb.onListen) {
+      this.cb.onListen(this.currentTrack, this.listenAccum);
+    }
+    this.listenAccum = 0;
+  }
+
+  // ---------- Media Session ----------
+  setupMediaSession() {
+    if (!('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    const set = (action, fn) => { try { ms.setActionHandler(action, fn); } catch {} };
+    set('play', () => this.play());
+    set('pause', () => this.pause());
+    set('nexttrack', () => this.next());
+    set('previoustrack', () => this.prev());
+    set('seekto', (e) => { if (e.seekTime != null) this.seek(e.seekTime); });
+    set('seekforward', () => this.seek(this.getTime() + 10));
+    set('seekbackward', () => this.seek(this.getTime() - 10));
+  }
+  updateMediaSession(track) {
+    if (!('mediaSession' in navigator) || !window.MediaMetadata) return;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: track.title || 'Keio Music',
+        artist: track.artist || '',
+        album: track.album || 'Keio Music',
+        artwork: track.art ? [{ src: track.art, sizes: '512x512', type: 'image/png' }] : [{ src: 'icons/icon-512.svg', sizes: '512x512', type: 'image/svg+xml' }],
+      });
+    } catch {}
+  }
+}

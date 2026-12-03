@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Keio Music">
+  <rect x="22" y="22" width="468" height="468" rx="108" fill="#12121a" stroke="#f4b400" stroke-width="14"/>
+  <ellipse cx="205" cy="338" rx="102" ry="74" fill="#f4b400"/>
+  <rect x="282" y="116" width="30" height="222" fill="#f4b400"/>
+  <polygon points="282,116 410,166 410,262 312,208" fill="#f4b400"/>
+  <rect x="302" y="232" width="46" height="168" fill="#ffffff"/>
+  <polygon points="348,300 418,232 472,232 390,312" fill="#ffffff"/>
+  <polygon points="382,306 472,400 414,400 348,326" fill="#ffffff"/>
+</svg>

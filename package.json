@@ -1,0 +1,1 @@
+{"description":"Keio Music — installable PWA music app","name":"keio-music","private":true,"scripts":{"start":"python3 -m http.server 8000","test":"node tests/run.mjs"},"type":"module","version":"1.0.0"}
