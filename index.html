@@ -266,6 +266,7 @@
       <h2>Playback</h2>
       <label class="setting-row"><span>Crossfade <strong id="crossfadeVal">4s</strong></span><input type="range" id="setCrossfade" min="0" max="12" step="1" value="4"></label>
       <label class="setting-row"><span>Volume normalization</span><input type="checkbox" id="setNormalize"></label>
+      <label class="setting-row"><span>Keep screen on while a YouTube song plays</span><input type="checkbox" id="setKeepScreenOn" checked></label>
       <label class="setting-row"><span>Playback speed</span>
         <select id="setSpeed"><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select>
       </label>
@@ -314,6 +315,7 @@
   </div>
   <span class="muted sr-only" id="playerSource">Now playing</span>
   <button id="adSkipBtn" hidden>Ad playing (muted) — tap to show ad &amp; Skip</button>
+  <p id="ytBgNote" class="muted" hidden>YouTube songs pause when the screen turns off (YouTube's rule). Your files, demos and radio keep playing in the background.</p>
   <div id="songPane">
     <div class="player-art-wrap"><img id="playerArt" alt="Album art"><div id="playerArtFallback"><span data-icon="music" data-icon-size="72"></span></div></div>
     <div class="player-title-row">

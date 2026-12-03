@@ -71,6 +71,7 @@ export const DEFAULT_SETTINGS = {
   eqBands: [0, 0, 0, 0, 0],
   normalize: false,
   speed: 1,
+  keepScreenOn: true,
 };
 
 export async function loadSettings() {

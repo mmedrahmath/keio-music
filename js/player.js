@@ -581,6 +581,16 @@ export class Player {
 
   onTime(t, d) {
     if (this.cb.onTime) this.cb.onTime(t, d);
+    // Lock-screen / notification scrubber position (finite durations).
+    if ('mediaSession' in navigator && navigator.mediaSession.setPositionState && Number.isFinite(d) && d > 0) {
+      try {
+        navigator.mediaSession.setPositionState({
+          duration: d,
+          position: Math.min(Math.max(0, t || 0), d),
+          playbackRate: this.speed || 1,
+        });
+      } catch {}
+    }
     if (this.clipEndAt != null && t >= this.clipEndAt) {
       this.clipEndAt = null;
       this.pause();

@@ -12,7 +12,7 @@ import { icon, hydrateIcons } from './icons.js';
 
 // Version marker set at module load (before boot) so support checks can
 // tell which code a failing device actually ran.
-const KEIO_VERSION = '3.9';
+const KEIO_VERSION = '3.10';
 document.documentElement.dataset.keioVersion = KEIO_VERSION;
 
 const $ = (id) => document.getElementById(id);
@@ -160,6 +160,7 @@ async function boot() {
   settings.eqBands = Array.isArray(settings.eqBands) && settings.eqBands.length === 5 && settings.eqBands.every((n) => Number.isFinite(Number(n))) ? settings.eqBands.map(Number) : [...DEFAULT_SETTINGS.eqBands];
   if (typeof settings.accent !== 'string' || !settings.accent) settings.accent = DEFAULT_SETTINGS.accent;
   settings.normalize = !!settings.normalize;
+  settings.keepScreenOn = settings.keepScreenOn !== false;
   userTracks = await safe(store.getAllTracks(), []);
   playlists = await safe(store.getAllPlaylists(), []);
   events = await safe(store.kvGet('events', []), []);
@@ -619,7 +620,10 @@ function onTrackChanged(track) {
   yt.hidden = track.source !== 'youtube';
   adPlaying = false;
   adSkipReturn = false;
+  lastYtPos = 0;
+  $('ytBgNote').hidden = track.source !== 'youtube';
   syncAdSkipButtons();
+  syncWakeLock();
   pa.classList.toggle('yt', track.source === 'youtube');
   $('segVideo').disabled = track.source !== 'youtube';
   // Audio-first: every new track starts on the Song view; the video
@@ -650,9 +654,11 @@ function syncLikeButtons(track) {
   $('carLike').classList.toggle('liked', fav);
 }
 function syncPlayButtons(p) {
+  intentPlaying = p;
   document.body.classList.toggle('is-playing', p);
   if (player.currentTrack) $('miniPlayer').hidden = false;
   $('miniThumb').classList.toggle('spinning', p);
+  syncWakeLock();
   renderQueueSheet();
 }
 let seeking = false;
@@ -669,6 +675,7 @@ function showAdForSkip() {
   setPlayerSeg('video');
 }
 function onTime(t, d) {
+  if (player.currentTrack && player.currentTrack.source === 'youtube' && !adPlaying && t > 0) lastYtPos = t;
   const finite = Number.isFinite(d) && d > 0;
   if (!seeking) $('seekBar').value = finite ? Math.round((t / d) * 1000) : 0;
   $('seekBar').disabled = !finite || adPlaying;
@@ -1213,6 +1220,7 @@ function buildSettingsUI() {
   $('setCrossfade').value = settings.crossfadeSeconds;
   $('crossfadeVal').textContent = `${settings.crossfadeSeconds}s`;
   $('setNormalize').checked = settings.normalize;
+  $('setKeepScreenOn').checked = settings.keepScreenOn !== false;
   $('setSpeed').value = String(settings.speed || 1);
   $('setSleepDefault').value = String(settings.sleepDefaultMinutes);
   $('setDataLimit').value = settings.dataLimitMB;
@@ -1225,6 +1233,8 @@ async function saveSettingsFromUI() {
   settings.romanDefault = $('setRomanDefault').checked;
   settings.crossfadeSeconds = Number($('setCrossfade').value);
   settings.normalize = $('setNormalize').checked;
+  settings.keepScreenOn = $('setKeepScreenOn').checked;
+  syncWakeLock();
   settings.speed = Number($('setSpeed').value);
   settings.sleepDefaultMinutes = Number($('setSleepDefault').value);
   settings.dataLimitMB = Number($('setDataLimit').value) || 0;
@@ -1234,6 +1244,42 @@ async function saveSettingsFromUI() {
   renderAll();
   toast('Settings saved');
 }
+
+// ---------- Background playback ----------
+// Local files, demos and radio keep playing when Keio is minimized or
+// the screen turns off (Media Session drives lock-screen controls).
+// YouTube embeds pause when hidden (YouTube's rule, Premium-only
+// background play): keep the screen awake during YouTube playback
+// (setting, default on) and auto-resume at the saved position on return.
+let intentPlaying = false;
+let lastYtPos = 0;
+async function syncWakeLock() {
+  const want = (settings?.keepScreenOn !== false) && intentPlaying
+    && player.currentTrack && player.currentTrack.source === 'youtube'
+    && document.visibilityState === 'visible';
+  try {
+    if (want && !wakeLock && navigator.wakeLock) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    } else if (!want && wakeLock && $('carMode').hidden) {
+      await wakeLock.release(); wakeLock = null;
+    }
+  } catch {}
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  syncWakeLock();
+  // YouTube auto-resume: if the embed paused while backgrounded and the
+  // user still wants playback, resume at the saved position.
+  if (intentPlaying && player.currentTrack && player.currentTrack.source === 'youtube') {
+    player.play();
+    const saved = lastYtPos;
+    setTimeout(() => {
+      if (intentPlaying && player.currentTrack && player.currentTrack.source === 'youtube'
+        && player.getTime() < 1.5 && saved > 5) player.seek(saved);
+    }, 900);
+  }
+});
 
 // ---------- Car mode ----------
 async function enterCarMode() {
