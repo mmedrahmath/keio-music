@@ -296,6 +296,7 @@
   <button class="icon-btn mini-ctrl" id="miniPrev" aria-label="Previous"><span data-icon="skip-back" data-icon-size="20"></span></button>
   <button class="play-circle" id="miniPlay" aria-label="Play or pause"><svg viewBox="0 0 24 24" class="play-icon"><path class="icon-play" d="M7 4.5v15l13-7.5z"/><g class="icon-pause"><rect x="6" y="4" width="4" height="16" rx="1.2"/><rect x="14" y="4" width="4" height="16" rx="1.2"/></g></svg></button>
   <button class="icon-btn mini-ctrl" id="miniNext" aria-label="Next"><span data-icon="skip-forward" data-icon-size="20"></span></button>
+  <button id="miniAdSkip" hidden>Show ad</button>
   <div class="mini-progress"><div id="miniProgressBar"></div></div>
 </div>
 
@@ -312,6 +313,7 @@
     <button class="icon-btn" id="playerCarBtn" aria-label="Car mode"><span data-icon="car"></span></button>
   </div>
   <span class="muted sr-only" id="playerSource">Now playing</span>
+  <button id="adSkipBtn" hidden>Ad playing (muted) — tap to show ad &amp; Skip</button>
   <div id="songPane">
     <div class="player-art-wrap"><img id="playerArt" alt="Album art"><div id="playerArtFallback"><span data-icon="music" data-icon-size="72"></span></div></div>
     <div class="player-title-row">

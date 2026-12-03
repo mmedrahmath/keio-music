@@ -12,7 +12,7 @@ import { icon, hydrateIcons } from './icons.js';
 
 // Version marker set at module load (before boot) so support checks can
 // tell which code a failing device actually ran.
-const KEIO_VERSION = '3.8';
+const KEIO_VERSION = '3.9';
 document.documentElement.dataset.keioVersion = KEIO_VERSION;
 
 const $ = (id) => document.getElementById(id);
@@ -47,7 +47,15 @@ const player = new Player({
   onTrack: (track) => onTrackChanged(track),
   onPlayState: (p) => syncPlayButtons(p),
   onTime: (t, d) => onTime(t, d),
-  onAd: (isAd) => { adPlaying = isAd; if (isAd) toast('Ad playing (muted) — your song starts right after'); },
+  onAd: (isAd) => {
+    adPlaying = isAd;
+    syncAdSkipButtons();
+    if (isAd) toast('Ad playing (muted) — your song starts right after');
+    else if (adSkipReturn) {
+      adSkipReturn = false;
+      if (!$('playerView').hidden && playerSeg === 'video') setPlayerSeg('song');
+    }
+  },
   onBuffering: (b) => { $('ytWrap').classList.toggle('buffering', !!b); },
   onAutoplayBlocked: () => toast('Tap play to start the song'),
   onQueue: () => { renderQueue(); renderQueueSheet(); },
@@ -610,6 +618,8 @@ function onTrackChanged(track) {
   const yt = $('ytWrap');
   yt.hidden = track.source !== 'youtube';
   adPlaying = false;
+  adSkipReturn = false;
+  syncAdSkipButtons();
   pa.classList.toggle('yt', track.source === 'youtube');
   $('segVideo').disabled = track.source !== 'youtube';
   // Audio-first: every new track starts on the Song view; the video
@@ -647,6 +657,17 @@ function syncPlayButtons(p) {
 }
 let seeking = false;
 let adPlaying = false;
+let adSkipReturn = false;
+function syncAdSkipButtons() {
+  const show = adPlaying && !!(player.currentTrack && player.currentTrack.youtubeId);
+  $('adSkipBtn').hidden = !show;
+  $('miniAdSkip').hidden = !show;
+}
+function showAdForSkip() {
+  adSkipReturn = true;
+  openPlayer();
+  setPlayerSeg('video');
+}
 function onTime(t, d) {
   const finite = Number.isFinite(d) && d > 0;
   if (!seeking) $('seekBar').value = finite ? Math.round((t / d) * 1000) : 0;
@@ -1417,8 +1438,11 @@ function bindUI() {
   $('miniMeta').onclick = openPlayer;
   $('miniThumb').onclick = openPlayer;
   $('playerClose').onclick = closePlayer;
+  $('adSkipBtn').onclick = showAdForSkip;
+  $('miniAdSkip').onclick = (e) => { e.stopPropagation(); showAdForSkip(); };
   $('playerSegments').addEventListener('click', (e) => {
     const b = e.target.closest('[data-seg]'); if (!b || b.disabled) return;
+    if (b.dataset.seg !== 'video') adSkipReturn = false; // manual choice wins
     setPlayerSeg(b.dataset.seg);
   });
   $('lyricsExpandBtn').onclick = () => setPlayerSeg('song');
