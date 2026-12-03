@@ -134,10 +134,14 @@ export class YouTubeBackend {
       if (!this.ready || !this.cb.onTime) return;
       const d = this.getDuration();
       const t = this.getTime();
-      // Ad detection: while an ad plays, the player's duration is the
-      // ad's, not the song's. Report song time 0 (not ad time) so the
-      // progress bar never runs ahead of the song.
-      const inAd = this.expectedDuration > 0 && d > 0 && Math.abs(d - this.expectedDuration) > 3;
+      // Ad detection: while an ad plays, getVideoData reports the ad's
+      // video id (not the song's) and/or the duration is the ad's.
+      // Report song time 0 (not ad time) so progress never runs ahead.
+      let curId = '';
+      try { curId = this.player.getVideoData ? (this.player.getVideoData().video_id || '') : ''; } catch {}
+      const idMismatch = !!(curId && this.loadedId && curId !== this.loadedId);
+      const durMismatch = this.expectedDuration > 0 && d > 0 && Math.abs(d - this.expectedDuration) > 3;
+      const inAd = idMismatch || durMismatch;
       if (inAd !== this.adState) { this.adState = inAd; if (this.cb.onAd) this.cb.onAd(inAd); }
       if (inAd) this.cb.onTime(0, this.expectedDuration);
       else this.cb.onTime(t, d || this.expectedDuration || 0);
@@ -148,12 +152,18 @@ export class YouTubeBackend {
     if (!YT) return;
     if (e.data === YT.PlayerState.ENDED && this.cb.onEnded) this.cb.onEnded();
     if (e.data === YT.PlayerState.PLAYING) {
+      this._retries = 0;
       this.clearPlayRetries();
       if (this.cb.onBuffering) this.cb.onBuffering(false);
       if (this.cb.onPlay) this.cb.onPlay();
     }
     if (e.data === YT.PlayerState.BUFFERING && this.cb.onBuffering) this.cb.onBuffering(true);
-    if (e.data === YT.PlayerState.PAUSED && this.cb.onPause) this.cb.onPause();
+    if (e.data === YT.PlayerState.PAUSED) {
+      if (this.cb.onPause) this.cb.onPause();
+      // Ads auto-pause when the player is momentarily non-viewable;
+      // if the user still wants playback, resume without a tap.
+      if (this.wantAutoplay) this.retryPlay();
+    }
     // Mobile autoplay can leave a freshly loaded video CUED instead of
     // playing (the tap's user-activation expires during async setup).
     // Retry playVideo right on the CUED event and a few times after.
@@ -168,19 +178,20 @@ export class YouTubeBackend {
     this._retries = (this._retries || 0) + 1;
     try { this.player.playVideo(); } catch {}
     clearTimeout(this._retryTimer);
-    if (this._retries <= 4) {
+    if (this._retries <= 8) {
       this._retryTimer = setTimeout(() => {
         if (!this.wantAutoplay || !this.ready) return;
         const st = this.player.getPlayerState ? this.player.getPlayerState() : -1;
         if (st === 1 || st === 3) return; // playing or buffering: fine
         this.retryPlay();
-      }, 1500);
+      }, 2000);
     } else if (this.cb.onAutoplayBlocked) {
       this.cb.onAutoplayBlocked();
     }
   }
   load(id, autoplay = true, expectedDuration = 0) {
     this.expectedDuration = Number(expectedDuration) || 0;
+    this.loadedId = id;
     this.adState = false;
     this.wantAutoplay = !!autoplay;
     this._retries = 0;
