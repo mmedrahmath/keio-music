@@ -475,7 +475,7 @@ export class Player {
         onTime: (t, d) => { if (this.backend === 'youtube') this.onTime(t, d); },
         onAd: (isAd) => { if (this.backend === 'youtube' && this.cb.onAd) this.cb.onAd(isAd); },
         onBuffering: (b) => { if (this.backend === 'youtube' && this.cb.onBuffering) this.cb.onBuffering(b); },
-        onAutoplayBlocked: () => { if (this.backend === 'youtube') { this.setPlaying(false); if (this.cb.onAutoplayBlocked) this.cb.onAutoplayBlocked(); } },
+        onAutoplayBlocked: () => { if (this.backend === 'youtube' && !(this.yt && this.yt.adState)) { this.setPlaying(false); if (this.cb.onAutoplayBlocked) this.cb.onAutoplayBlocked(); } },
         onError: (e) => { if (this.cb.onError) this.cb.onError(new Error('YouTube playback error. The video may block embedding.')); },
       });
       await this.yt.init();
@@ -498,7 +498,7 @@ export class Player {
       onTime: (t, d) => { if (this.backend === 'youtube') this.onTime(t, d); },
       onAd: (isAd) => { if (this.backend === 'youtube' && this.cb.onAd) this.cb.onAd(isAd); },
       onBuffering: (b) => { if (this.backend === 'youtube' && this.cb.onBuffering) this.cb.onBuffering(b); },
-      onAutoplayBlocked: () => { if (this.backend === 'youtube') { this.setPlaying(false); if (this.cb.onAutoplayBlocked) this.cb.onAutoplayBlocked(); } },
+      onAutoplayBlocked: () => { if (this.backend === 'youtube' && !(this.yt && this.yt.adState)) { this.setPlaying(false); if (this.cb.onAutoplayBlocked) this.cb.onAutoplayBlocked(); } },
       onError: (e) => { if (this.cb.onError) this.cb.onError(new Error('YouTube playback error. The video may block embedding.')); },
     });
     await this.yt.init();

@@ -187,6 +187,7 @@ export class YouTubeBackend {
   _setAd(on) {
     if (on === this.adState) return;
     this.adState = on;
+    if (on) this._retries = 0; // fresh resume budget for each ad
     // Auto-mute ads with the official player controls; restore the
     // user's volume the moment the song itself starts.
     try {
@@ -206,6 +207,7 @@ export class YouTubeBackend {
     }
     if (e.data === YT.PlayerState.PLAYING) {
       this._retries = 0;
+      this._blockedFired = false;
       this.clearPlayRetries();
       if (this.cb.onBuffering) this.cb.onBuffering(false);
       if (this.cb.onPlay) this.cb.onPlay();
@@ -232,14 +234,19 @@ export class YouTubeBackend {
     this._retries = (this._retries || 0) + 1;
     try { this.player.playVideo(); } catch {}
     clearTimeout(this._retryTimer);
-    if (this._retries <= 8) {
+    // During a detected ad the player legitimately stays PAUSED for
+    // minutes; keep resuming quietly instead of declaring autoplay
+    // blocked (which flipped the UI to a paused look mid-ad).
+    const inAd = this.phase === 'starting' && this.adState;
+    if (this._retries <= 8 || inAd) {
       this._retryTimer = setTimeout(() => {
         if (!this.wantAutoplay || !this.ready) return;
         const st = this.player.getPlayerState ? this.player.getPlayerState() : -1;
         if (st === 1 || st === 3) return; // playing or buffering: fine
         this.retryPlay();
       }, 2000);
-    } else if (this.cb.onAutoplayBlocked) {
+    } else if (this.cb.onAutoplayBlocked && !this._blockedFired) {
+      this._blockedFired = true;
       this.cb.onAutoplayBlocked();
     }
   }
@@ -255,6 +262,7 @@ export class YouTubeBackend {
     try { if (this.player && this.player.mute) this.player.mute(); } catch {}
     this.wantAutoplay = !!autoplay;
     this._retries = 0;
+    this._blockedFired = false;
     this.clearPlayRetries();
     if (this.cb.onBuffering) this.cb.onBuffering(true);
     if (!this.ready) return;
