@@ -1,6 +1,7 @@
 // Keio Music service worker — caches the app shell for offline open.
 // Audio streams and API calls are never cached here.
-const CACHE = 'keio-music-v1';
+// Bump CACHE on every release so returning browsers pick up new code.
+const CACHE = 'keio-music-v3';
 const SHELL = [
   '.', 'index.html', 'css/app.css',
   'js/app.js', 'js/player.js', 'js/library.js', 'js/lyrics.js', 'js/roman.js',
@@ -36,6 +37,20 @@ self.addEventListener('fetch', (event) => {
         caches.open(CACHE).then((c) => c.put('index.html', copy));
         return res;
       }).catch(() => caches.match('index.html'))
+    );
+    return;
+  }
+  // Code & styles: stale-while-revalidate so updates land on the next load
+  // instead of being pinned forever by cache-first.
+  if (/\.(js|css|webmanifest)$/i.test(url.pathname)) {
+    event.respondWith(
+      caches.match(req).then((cached) => {
+        const network = fetch(req).then((res) => {
+          if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
+          return res;
+        }).catch(() => cached);
+        return cached || network;
+      })
     );
     return;
   }
