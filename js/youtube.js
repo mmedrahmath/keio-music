@@ -47,7 +47,7 @@ export async function searchYouTube(query, { fetchImpl = fetch, apiKey = KEIO_YT
   if (ytCache.has(cacheKey)) return ytCache.get(cacheKey);
   let res;
   try {
-    res = await fetchImpl(`${YT_API}/search?part=snippet&type=video&videoCategoryId=10&maxResults=20&q=${encodeURIComponent(q)}&key=${apiKey}`);
+    res = await fetchImpl(`${YT_API}/search?part=snippet&type=video&videoCategoryId=10&maxResults=20&q=${encodeURIComponent(q)}&key=${apiKey}`, { referrerPolicy: 'strict-origin-when-cross-origin' });
   } catch { throw new YtSearchError('network', 'Network error'); }
   if (!res.ok) {
     let body = null;
@@ -66,7 +66,7 @@ export async function searchYouTube(query, { fetchImpl = fetch, apiKey = KEIO_YT
   try {
     const ids = results.map((r) => r.youtubeId).join(',');
     if (ids) {
-      const vres = await fetchImpl(`${YT_API}/videos?part=contentDetails&id=${ids}&key=${apiKey}`);
+      const vres = await fetchImpl(`${YT_API}/videos?part=contentDetails&id=${ids}&key=${apiKey}`, { referrerPolicy: 'strict-origin-when-cross-origin' });
       if (vres.ok) {
         const vdata = await vres.json();
         const byId = new Map((vdata.items || []).map((v) => [v.id, parseIsoDuration(v.contentDetails?.duration)]));

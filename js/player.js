@@ -76,10 +76,16 @@ export class Player {
     this.remoteEl = new Audio();
     this.remoteEl.preload = 'auto';
     this.remoteEl.style.display = 'none';
+    // Some stream hosts (SomaFM's Icecast) reject requests that carry a
+    // Referer header; strip it for all remote playback elements.
+    this.remoteEl.referrerPolicy = 'no-referrer';
+    this.remoteEl.setAttribute('referrerpolicy', 'no-referrer');
     document.body.appendChild(this.remoteEl);
     this.radioEl = new Audio();
     this.radioEl.preload = 'none';
     this.radioEl.style.display = 'none';
+    this.radioEl.referrerPolicy = 'no-referrer';
+    this.radioEl.setAttribute('referrerpolicy', 'no-referrer');
     document.body.appendChild(this.radioEl);
 
     this.ctx = null; this.gains = []; this.eqFilters = []; this.compressor = null; this.analyser = null; this.graphOk = false;

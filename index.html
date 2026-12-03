@@ -2,6 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<!-- same-origin: cross-origin media (e.g. SomaFM streams, which reject
+     github.io referers) sends no Referer; API fetches that need one
+     set referrerPolicy per-request. -->
+<meta name="referrer" content="same-origin">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0a0a0f">
 <meta name="description" content="Keio Music — your music, all in one place. Local files, demo tracks, radio and YouTube embeds in one installable music app.">
