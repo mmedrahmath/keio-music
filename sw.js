@@ -1,7 +1,7 @@
 // Keio Music service worker — caches the app shell for offline open.
 // Audio streams and API calls are never cached here.
 // Bump CACHE on every release so returning browsers pick up new code.
-const CACHE = 'keio-music-v5';
+const CACHE = 'keio-music-v6';
 const SHELL = [
   '.', 'index.html', 'css/app.css',
   'js/app.js', 'js/icons.js', 'js/player.js', 'js/library.js', 'js/lyrics.js', 'js/roman.js',
@@ -10,7 +10,13 @@ const SHELL = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // Precache with cache:'reload' so a fresh SW never precaches stale
+  // HTTP-cached copies of the shell.
+  event.waitUntil(
+    caches.open(CACHE)
+      .then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' }))))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (event) => {
@@ -32,7 +38,7 @@ self.addEventListener('fetch', (event) => {
 
   if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req).then((res) => {
+      fetch(req, { cache: 'no-cache' }).then((res) => {
         const copy = res.clone();
         caches.open(CACHE).then((c) => c.put('index.html', copy));
         return res;
@@ -40,17 +46,16 @@ self.addEventListener('fetch', (event) => {
     );
     return;
   }
-  // Code & styles: stale-while-revalidate so updates land on the next load
-  // instead of being pinned forever by cache-first.
+  // Code & styles: network-first with revalidation so a new deploy is
+  // live on the very next load; the cache is only an offline fallback.
+  // (Stale-while-revalidate + the host's 10-minute HTTP cache could pin
+  // old code across several loads.)
   if (/\.(js|css|webmanifest)$/i.test(url.pathname)) {
     event.respondWith(
-      caches.match(req).then((cached) => {
-        const network = fetch(req).then((res) => {
-          if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
-          return res;
-        }).catch(() => cached);
-        return cached || network;
-      })
+      fetch(req, { cache: 'no-cache' }).then((res) => {
+        if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
+        return res;
+      }).catch(() => caches.match(req))
     );
     return;
   }

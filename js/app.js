@@ -1194,7 +1194,9 @@ async function exitCarMode() {
 }
 
 // ---------- PWA ----------
+const KEIO_VERSION = '3.2';
 function registerSW() {
+  document.documentElement.dataset.keioVersion = KEIO_VERSION;
   if ('serviceWorker' in navigator) {
     let swReloaded = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
