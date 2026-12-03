@@ -132,35 +132,78 @@ export class YouTubeBackend {
     });
     this.timer = setInterval(() => this._tick(), 500);
   }
+  // Ad handling (phase model). Live evidence: during ads the IFrame API
+  // reports the SONG's id/duration while getCurrentTime counts ad time,
+  // and PlayerState PLAYING does not fire for ads (PAUSED fires at ad
+  // start while ad audio plays). So: the song is only "confirmed" once
+  // PLAYING is observed without ad evidence. Until then we hold 0:00,
+  // stay muted, and label it an ad after a short grace. Mid-roll ads
+  // re-enter the starting phase via backward time jumps or time
+  // advancing while the state is not PLAYING.
   _tick() {
     if (!this.ready || !this.cb.onTime) return;
     const d = this.getDuration();
     const t = this.getTime();
-    // Ad detection: while an ad plays, getVideoData reports the ad's
-    // video id (not the song's) and/or the duration is the ad's.
-    // Report song time 0 (not ad time) so progress never runs ahead.
+    const state = this.player.getPlayerState ? this.player.getPlayerState() : -1;
     let curId = '';
     try { curId = this.player.getVideoData ? (this.player.getVideoData().video_id || '') : ''; } catch {}
     const idMismatch = !!(curId && this.loadedId && curId !== this.loadedId);
     const durMismatch = this.expectedDuration > 0 && d > 0 && Math.abs(d - this.expectedDuration) > 3;
-    const inAd = idMismatch || durMismatch;
-    if (inAd !== this.adState) {
-      this.adState = inAd;
-      // Auto-mute ads with the official player controls; restore the
-      // user's volume the moment the song itself starts.
-      try {
-        if (inAd) { if (this.player.mute) this.player.mute(); }
-        else { if (this.player.unMute) this.player.unMute(); this.setVolume(this.volume01 ?? 1); }
-      } catch {}
-      if (this.cb.onAd) this.cb.onAd(inAd);
+    const evidenceAd = idMismatch || durMismatch;
+    const idOk = !curId || curId === this.loadedId;
+    const durOk = !(this.expectedDuration > 0 && d > 0) || Math.abs(d - this.expectedDuration) <= 3;
+    const now = Date.now();
+    const seeking = now < (this._seekGuardUntil || 0);
+
+    if (this.phase === 'song') {
+      const backward = !seeking && this._prevT > 3 && t < this._prevT - 1.5;
+      const adAdvancing = this.wantAutoplay && state !== 1 && state !== 3 && t > this._prevT + 0.3;
+      if (backward || adAdvancing || evidenceAd) {
+        this.phase = 'starting';
+        this._startedAt = now;
+        this._setAd(true);
+        this.cb.onTime(0, this.expectedDuration);
+        this._prevT = 0;
+        return;
+      }
+      this.cb.onTime(t, d || this.expectedDuration || 0);
+      this._prevT = t;
+      return;
     }
-    if (inAd) this.cb.onTime(0, this.expectedDuration);
-    else this.cb.onTime(t, d || this.expectedDuration || 0);
+
+    // starting phase
+    const confirmed = state === 1 && !evidenceAd && idOk && durOk;
+    if (confirmed) {
+      this.phase = 'song';
+      this._setAd(false);
+      this.cb.onTime(t, d || this.expectedDuration || 0);
+      this._prevT = t;
+      return;
+    }
+    if (evidenceAd || now - (this._startedAt || now) > 1500) this._setAd(true);
+    this.cb.onTime(0, this.expectedDuration);
+    this._prevT = 0;
+  }
+  _setAd(on) {
+    if (on === this.adState) return;
+    this.adState = on;
+    // Auto-mute ads with the official player controls; restore the
+    // user's volume the moment the song itself starts.
+    try {
+      if (on) { if (this.player.mute) this.player.mute(); }
+      else { if (this.player.unMute) this.player.unMute(); this.setVolume(this.volume01 ?? 1); }
+    } catch {}
+    if (this.cb.onAd) this.cb.onAd(on);
   }
   onState(e) {
     const YT = window.YT;
     if (!YT) return;
-    if (e.data === YT.PlayerState.ENDED && this.cb.onEnded) this.cb.onEnded();
+    if (e.data === YT.PlayerState.ENDED) {
+      // Ad ends can surface as ENDED before the song ever started;
+      // only a confirmed song near its end may advance the queue.
+      if (this.phase === 'song' && this.getTime() > 3) { if (this.cb.onEnded) this.cb.onEnded(); }
+      else if (this.wantAutoplay) this.retryPlay();
+    }
     if (e.data === YT.PlayerState.PLAYING) {
       this._retries = 0;
       this.clearPlayRetries();
@@ -169,10 +212,11 @@ export class YouTubeBackend {
     }
     if (e.data === YT.PlayerState.BUFFERING && this.cb.onBuffering) this.cb.onBuffering(true);
     if (e.data === YT.PlayerState.PAUSED) {
-      if (this.cb.onPause) this.cb.onPause();
-      // Ads auto-pause when the player is momentarily non-viewable;
-      // if the user still wants playback, resume without a tap.
-      if (this.wantAutoplay) this.retryPlay();
+      if (this.wantAutoplay) {
+        // System/ad pause (user pauses clear wantAutoplay first):
+        // keep the playing UI and resume without a tap.
+        this.retryPlay();
+      } else if (this.cb.onPause) this.cb.onPause();
     }
     // Mobile autoplay can leave a freshly loaded video CUED instead of
     // playing (the tap's user-activation expires during async setup).
@@ -203,7 +247,12 @@ export class YouTubeBackend {
     this.expectedDuration = Number(expectedDuration) || 0;
     this.loadedId = id;
     this.adState = false;
-    try { if (this.player && this.player.unMute) this.player.unMute(); } catch {}
+    this.phase = 'starting';
+    this._startedAt = Date.now();
+    this._prevT = 0;
+    // Muted until the song confirms, so ad audio never slips through;
+    // _setAd(false) on confirmation restores volume within a tick.
+    try { if (this.player && this.player.mute) this.player.mute(); } catch {}
     this.wantAutoplay = !!autoplay;
     this._retries = 0;
     this.clearPlayRetries();
@@ -215,7 +264,7 @@ export class YouTubeBackend {
   play() { this.wantAutoplay = true; if (this.ready) this.player.playVideo(); }
   pause() { this.wantAutoplay = false; this.clearPlayRetries(); if (this.ready) this.player.pauseVideo(); }
   stop() { if (this.ready) this.player.stopVideo(); }
-  seek(sec) { if (this.ready) this.player.seekTo(sec, true); }
+  seek(sec) { this._seekGuardUntil = Date.now() + 2000; if (this.ready) this.player.seekTo(sec, true); }
   setRate(rate) { if (this.ready && this.player.setPlaybackRate) this.player.setPlaybackRate(rate); }
   setVolume(v01) { this.volume01 = v01; if (this.ready) this.player.setVolume(Math.round(v01 * 100)); }
   getTime() { return this.ready && this.player.getCurrentTime ? this.player.getCurrentTime() : 0; }
