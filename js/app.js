@@ -14,8 +14,16 @@ import { icon, hydrateIcons } from './icons.js';
 
 // Version marker set at module load (before boot) so support checks can
 // tell which code a failing device actually ran.
-const KEIO_VERSION = '3.14';
+const KEIO_VERSION = '3.15';
 document.documentElement.dataset.keioVersion = KEIO_VERSION;
+{
+  const vEl = document.getElementById('appVersion');
+  if (vEl) vEl.textContent = `v${KEIO_VERSION}`;
+  const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const standalone = window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
+  const hint = document.getElementById('iosInstallHint');
+  if (hint && isIos && !standalone) hint.hidden = false;
+}
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
