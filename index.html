@@ -32,6 +32,7 @@
     <div class="mood-row" id="moodChips"></div>
     <div class="hero-carousel" id="heroCarousel"></div>
     <div id="homeSections"></div>
+    <div id="browseSections"></div>
     <div class="hero-actions">
       <button class="btn primary" id="heroAddBtn"><span data-icon="plus" data-icon-size="18"></span> Add music</button>
       <button class="btn" data-go="quiz"><span data-icon="music" data-icon-size="18"></span> Song Quiz</button>
@@ -56,6 +57,16 @@
   <section class="view" id="view-search">
     <h1 class="view-title">Search</h1>
     <div class="search-field"><span class="search-icon" data-icon="search" data-icon-size="19"></span><input id="searchInput" type="search" placeholder="Artists, Songs, Lyrics & More"><span class="search-icon" data-icon="mic" data-icon-size="19"></span></div>
+    <div id="searchSuggestions" class="suggestions" hidden></div>
+    <div class="panel ai-panel" id="smartSearchPanel">
+      <h2>AI Smart Search</h2>
+      <p class="muted">Describe the song in plain words — like “sad Tamil rain songs” — and AI finds the right YouTube search for you.</p>
+      <div class="row">
+        <input id="smartSearchInput" class="text-input" type="text" placeholder="e.g. old qawwali for a calm night">
+        <button class="btn primary" id="smartSearchBtn">Ask AI</button>
+      </div>
+      <p class="muted ai-note" id="smartSearchNote" hidden></p>
+    </div>
     <div class="yt-toggle" id="searchModeToggle" hidden>
       <button data-mode="keio" class="active">Keio</button>
       <button data-mode="youtube">YouTube</button>
@@ -104,6 +115,16 @@
       <button data-libpill="tastemix"><span data-icon="audio-lines" data-icon-size="17"></span> Taste Mix</button>
       <button data-libpill="downloaded"><span data-icon="download" data-icon-size="17"></span> Downloaded</button>
     </div>
+    <div class="panel ai-panel" id="moodAiPanel">
+      <h2>AI Mood Playlists</h2>
+      <p class="muted">Type a mood — AI builds a playlist from your library plus fresh YouTube finds.</p>
+      <div class="row">
+        <input id="moodAiInput" class="text-input" type="text" placeholder="e.g. rainy evening, slow and calm">
+        <button class="btn primary" id="moodAiBtn">Build</button>
+      </div>
+      <div id="moodAiResults"></div>
+      <p class="muted ai-note" id="moodAiNote" hidden></p>
+    </div>
     <div class="row spread section-row">
       <h2 class="section-title no-margin">Playlists</h2>
       <select id="playlistSort" class="sort-select" aria-label="Sort playlists">
@@ -133,6 +154,18 @@
       </div>
     </div>
     <button class="fab" id="fabPlaylist" aria-label="Create playlist"><span data-icon="plus" data-icon-size="26"></span></button>
+  </section>
+
+  <!-- ARTIST -->
+  <section class="view" id="view-artist">
+    <button class="btn small" id="artistBackBtn"><span data-icon="arrow-left" data-icon-size="15"></span> Back</button>
+    <div class="artist-head">
+      <img id="artistArt" alt="">
+      <div><h1 class="view-title no-margin" id="artistTitle">Artist</h1><p class="muted" id="artistSub"></p></div>
+    </div>
+    <div class="row"><button class="btn primary" id="artistPlayBtn"><span data-icon="play" data-icon-size="15"></span> Play all</button></div>
+    <p class="muted" id="artistStatus"></p>
+    <div id="artistTracks" class="track-list"></div>
   </section>
 
   <!-- PLAYLIST DETAIL -->
@@ -337,6 +370,15 @@
       </div>
     </div>
     <p class="muted" id="lyricsStatus">Tap Lyrics to load.</p>
+    <div class="row lyrics-ai-row">
+      <button class="btn small" id="lyricMeaningBtn">AI meaning</button>
+      <select id="lyricMeaningLang" class="sort-select" aria-label="Meaning language">
+        <option value="en">English</option>
+        <option value="ta">Tamil</option>
+      </select>
+      <span class="muted">Tap a line, then AI meaning explains it simply.</span>
+    </div>
+    <div id="lyricMeaningPanel" class="meaning-panel" hidden></div>
     <div id="lyricsLines" class="lyrics-lines"></div>
     <button class="resync-pill" id="resyncBtn" hidden><span data-icon="rotate-ccw" data-icon-size="15"></span> Re-sync</button>
     <div class="lyrics-mini-row">
