@@ -274,7 +274,12 @@ export async function searchYouTubeCached(query, { fetchImpl = fetch, apiKey = K
 // ---------- Autocomplete (no key, no quota; silent degrade) ----------
 export function parseSuggestions(data) {
   if (!Array.isArray(data) || !Array.isArray(data[1])) return [];
-  return data[1].filter((s) => typeof s === 'string' && s.trim()).slice(0, 8);
+  // firefox client returns plain strings; youtube client (JSONP)
+  // returns [text, type, ...] pairs — normalize both (live-verified).
+  return data[1]
+    .map((s) => (Array.isArray(s) ? s[0] : s))
+    .filter((s) => typeof s === 'string' && s.trim())
+    .slice(0, 8);
 }
 
 export async function fetchSuggestions(query, { fetchImpl = fetch } = {}) {

@@ -98,6 +98,7 @@ check('playlist cached 0 quota', pl2.fromCache === true && plCalls === plCallsAf
 
 // Suggestions parsing
 check('suggestions parse', parseSuggestions(['rain', ['rain songs', 'rain tamil']]).length === 2);
+check('suggestions parse youtube pairs', parseSuggestions(['anuv ja', [['anuv jain songs', 0, [512]], ['anuv jain husn', 0]]]).join('|') === 'anuv jain songs|anuv jain husn');
 check('suggestions bad shape', parseSuggestions(null).length === 0);
 
 // AI client: hash + cache + limit mapping
