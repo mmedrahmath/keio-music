@@ -14,7 +14,7 @@ import { icon, hydrateIcons } from './icons.js';
 
 // Version marker set at module load (before boot) so support checks can
 // tell which code a failing device actually ran.
-const KEIO_VERSION = '3.13';
+const KEIO_VERSION = '3.14';
 document.documentElement.dataset.keioVersion = KEIO_VERSION;
 
 const $ = (id) => document.getElementById(id);
