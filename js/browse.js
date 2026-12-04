@@ -60,7 +60,7 @@ function writeJson(storage, key, value) {
   try { storage.setItem(key, JSON.stringify(value)); } catch { /* quota full: caching is best-effort */ }
 }
 
-const CACHE_KEY = 'keio_yt_cache_v1';
+const CACHE_KEY = 'keio_yt_cache_v2';
 const QUOTA_KEY = 'keio_yt_quota_v1';
 
 export function cacheGet(storage, key, now = Date.now()) {
@@ -156,10 +156,35 @@ export function mapPlaylistItems(items) {
 
 // Drop non-embeddable videos and very short clips (Shorts/teasers in
 // uploads playlists). If filtering would empty the list, keep embeddable ones.
-export function filterPlayable(results, { minDuration = 45 } = {}) {
-  const embeddable = results.filter((r) => r.embeddable !== false);
-  const longEnough = embeddable.filter((r) => !r.duration || r.duration >= minDuration);
-  return longEnough.length >= 3 ? longEnough : embeddable;
+// Also removes repeats: same video id twice, or the same song uploaded as
+// both "Full Video" and "Audio" by one channel. maxDuration (seconds, 0 =
+// off) drops full-album uploads from song sections.
+export function titleKey(r) {
+  const core = String(r.title || '')
+    .toLowerCase()
+    .replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
+    .replace(/\b(full video|full album|full song|official|audio|video song|lyrical|lyrics|hd|4k|remastered|complete version)\b/g, ' ')
+    .replace(/[^a-z0-9\u0900-\u097f\u0b80-\u0bff\u0600-\u06ff ]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return `${r.channelId || r.channel || ''}|${core}`;
+}
+export function filterPlayable(results, { minDuration = 45, maxDuration = 0 } = {}) {
+  const seenIds = new Set();
+  const seenTitles = new Set();
+  const deduped = (results || []).filter((r) => {
+    if (!r || !r.youtubeId || seenIds.has(r.youtubeId)) return false;
+    seenIds.add(r.youtubeId);
+    const k = titleKey(r);
+    if (k.length > 12 && seenTitles.has(k)) return false;
+    seenTitles.add(k);
+    return true;
+  });
+  const embeddable = deduped.filter((r) => r.embeddable !== false);
+  const notLong = embeddable.filter((r) => !maxDuration || ((!r.duration || r.duration <= maxDuration) && !/\bfull album\b|\bnon ?stop\b|\bjukebox\b/i.test(r.title || '')));
+  const inRange = notLong.filter((r) => !r.duration || r.duration >= minDuration);
+  if (inRange.length >= 3) return inRange;
+  return notLong.length ? notLong : embeddable;
 }
 
 // Batch durations+embeddable for up to 50 ids per 1-unit call; cached 30d.
@@ -191,18 +216,18 @@ export async function fetchTrending({ fetchImpl = fetch, apiKey = KEIO_YT_API_KE
   const cached = cacheGet(storage, key, now.getTime());
   if (cached) return { results: cached, fromCache: true };
   const data = await ytGet('videos?part=snippet,contentDetails,status&chart=mostPopular&videoCategoryId=10&regionCode=IN&maxResults=20', { fetchImpl, apiKey, storage, cost: QUOTA_COSTS.videos, now });
-  const results = filterPlayable(mapVideoItems(data.items));
+  const results = filterPlayable(mapVideoItems(data.items), { maxDuration: 900 });
   cacheSet(storage, key, results, BROWSE_TTL_MS, now.getTime());
   return { results, fromCache: false };
 }
 
-export async function fetchPlaylistSection(playlistId, { fetchImpl = fetch, apiKey = KEIO_YT_API_KEY, storage = defaultStorage(), now = new Date() } = {}) {
+export async function fetchPlaylistSection(playlistId, { fetchImpl = fetch, apiKey = KEIO_YT_API_KEY, storage = defaultStorage(), now = new Date(), maxDuration = 0 } = {}) {
   const key = browseCacheKey(`pl:${playlistId}`);
   const cached = cacheGet(storage, key, now.getTime());
   if (cached) return { results: cached, fromCache: true };
   const data = await ytGet(`playlistItems?part=snippet,contentDetails&playlistId=${encodeURIComponent(playlistId)}&maxResults=50`, { fetchImpl, apiKey, storage, cost: QUOTA_COSTS.playlistItems, now });
   const enriched = await enrichDurations(mapPlaylistItems(data.items), { fetchImpl, apiKey, storage, now });
-  const results = filterPlayable(enriched).slice(0, 24);
+  const results = filterPlayable(enriched, { maxDuration }).slice(0, 24);
   cacheSet(storage, key, results, BROWSE_TTL_MS, now.getTime());
   return { results, fromCache: false };
 }
@@ -233,7 +258,8 @@ export async function fetchArtist(channelId, { fetchImpl = fetch, apiKey = KEIO_
 
 export async function fetchBrowseSection(section, deps = {}) {
   if (section.kind === 'trending') return fetchTrending(deps);
-  return fetchPlaylistSection(section.playlistId, deps);
+  // Song sections drop full-album uploads; qawwali classics keep long tracks.
+  return fetchPlaylistSection(section.playlistId, { ...deps, maxDuration: section.id === 'nusrat' ? 0 : 900 });
 }
 
 // ---------- Search (100 units, cache-first, quota-guarded) ----------
