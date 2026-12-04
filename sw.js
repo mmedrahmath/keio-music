@@ -1,12 +1,13 @@
 // Keio Music service worker — caches the app shell for offline open.
 // Audio streams and API calls are never cached here.
 // Bump CACHE on every release so returning browsers pick up new code.
-const CACHE = 'keio-music-v18';
+const CACHE = 'keio-music-v19';
 const SHELL = [
   '.', 'index.html', 'css/app.css',
   'js/app.js', 'js/icons.js', 'js/player.js', 'js/library.js', 'js/lyrics.js', 'js/roman.js',
   'js/stats.js', 'js/quiz.js', 'js/radio.js', 'js/youtube.js', 'js/browse.js', 'js/ai.js', 'js/storage.js',
   'manifest.webmanifest', 'icons/icon-192.svg', 'icons/icon-512.svg', 'icons/icon-maskable-512.svg',
+  'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png',
 ];
 
 self.addEventListener('install', (event) => {
