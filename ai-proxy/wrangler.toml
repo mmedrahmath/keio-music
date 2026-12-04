@@ -1,0 +1,19 @@
+# Keio Music AI proxy — Cloudflare Worker config (no secrets in this file).
+# Deploy:  npx wrangler deploy        (from this folder)
+# Secrets: npx wrangler secret put GEMINI_API_KEY
+#          npx wrangler secret put GROQ_API_KEY        (optional)
+# Workers AI below needs no key (free 10,000 neurons/day).
+name = "keio-ai-proxy"
+main = "worker.js"
+compatibility_date = "2024-11-01"
+workers_dev = true
+
+[ai]
+binding = "AI"
+
+# Optional but recommended: uncomment after creating a KV namespace
+# (wrangler kv namespace create RATE_KV) so daily caps hold across
+# all Worker isolates. Without it, caps are per-isolate in memory.
+# [[kv_namespaces]]
+# binding = "RATE_KV"
+# id = "REPLACE_WITH_KV_NAMESPACE_ID"
