@@ -14,7 +14,7 @@ import { icon, hydrateIcons } from './icons.js';
 
 // Version marker set at module load (before boot) so support checks can
 // tell which code a failing device actually ran.
-const KEIO_VERSION = '3.15';
+const KEIO_VERSION = '3.16';
 document.documentElement.dataset.keioVersion = KEIO_VERSION;
 {
   const vEl = document.getElementById('appVersion');
@@ -359,7 +359,7 @@ function renderHome() {
 }
 // ---------- 1-unit YouTube browse (Home sections + artist pages) ----------
 function browseCard(r, sectionId, i) {
-  return `<div class="browse-card"><button class="song-card" data-browse-play="${esc(sectionId)}" data-index="${i}"><img src="${esc(r.thumb)}" data-fb="1" data-fb-title="${esc(r.title)}" data-fb-artist="${esc(r.channel)}" data-yt="${esc(r.youtubeId)}" alt="" loading="lazy" decoding="async"><strong>${esc(r.title)}</strong><small>${esc(r.channel)}${r.duration ? ` · ${formatTime(r.duration)}` : ''}</small></button>${r.channelId ? `<button class="artist-link" data-artist-channel="${esc(r.channelId)}" data-artist-title="${esc(r.channel)}">View artist</button>` : ''}</div>`;
+  return `<div class="browse-card"><button class="song-card" data-browse-play="${esc(sectionId)}" data-index="${i}"><img src="${esc(r.thumb)}" data-fb="1" data-fb-title="${esc(r.title)}" data-fb-artist="${esc(r.channel)}" data-yt="${esc(r.youtubeId)}" alt="" loading="lazy" decoding="async"><strong>${esc(r.title)}</strong><small>${esc(r.channel)}${r.duration ? ` · ${formatTime(r.duration)}` : ''}</small></button></div>`;
 }
 function renderBrowse() {
   const box = $('browseSections');
@@ -369,7 +369,8 @@ function renderBrowse() {
     box.innerHTML = CURATED_SECTIONS.map((s) => {
       const results = browseData[s.id] || [];
       if (!results.length) return '';
-      return `<div class="home-section"><div class="section-head"><div><span class="eyebrow">${esc(s.eyebrow)}</span><h2>${esc(s.title)}</h2></div>${s.channelId ? `<button class="artist-link" data-artist-channel="${esc(s.channelId)}" data-artist-title="${esc(s.channelTitle || s.title)}">View artist</button>` : ''}</div><div class="card-row browse-row">${results.map((r, i) => browseCard(r, s.id, i)).join('')}</div></div>`;
+      const more = results.length > 6 ? `<button class="browse-more" data-browse-more="${esc(s.id)}">Show more</button>` : '';
+      return `<div class="home-section"><div class="section-head"><div><span class="eyebrow">${esc(s.eyebrow)}</span><h2>${esc(s.title)}</h2></div>${s.channelId ? `<button class="artist-link" data-artist-channel="${esc(s.channelId)}" data-artist-title="${esc(s.channelTitle || s.title)}">View artist</button>` : ''}</div><div class="browse-grid collapsed" data-browse-grid="${esc(s.id)}">${results.map((r, i) => browseCard(r, s.id, i)).join('')}</div>${more}</div>`;
     }).join('');
     return;
   }
@@ -1604,6 +1605,15 @@ function bindUI() {
     renderStats();
   });
   document.body.addEventListener('click', async (e) => {
+    const browseMore = e.target.closest('[data-browse-more]');
+    if (browseMore) {
+      const grid = document.querySelector(`[data-browse-grid="${browseMore.dataset.browseMore}"]`);
+      if (grid) {
+        const open = grid.classList.toggle('collapsed') === false;
+        browseMore.textContent = open ? 'Show less' : 'Show more';
+      }
+      return;
+    }
     const browsePlay = e.target.closest('[data-browse-play]');
     if (browsePlay) {
       player.unlock();
