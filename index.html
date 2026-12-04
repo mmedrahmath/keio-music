@@ -11,8 +11,12 @@
 <meta name="description" content="Keio Music — your music, all in one place. Local files, demo tracks, radio and YouTube embeds in one installable music app.">
 <title>Keio Music</title>
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" href="icons/icon-192.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="icons/icon-192.svg">
+<link rel="icon" href="icons/icon-192.png" type="image/png" sizes="192x192">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png" sizes="180x180">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Keio Music">
 <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
@@ -314,7 +318,9 @@
     </div>
     <div class="panel">
       <h2>About Keio Music</h2>
+      <p class="muted">Keio Music <span id="appVersion">v3.15</span></p>
       <p class="muted">Original app built from scratch. Music comes only from your files, free demo tracks, public radio streams, and official YouTube embeds. Lyrics from LRCLIB. UI ideas inspired by modern music apps including Echo Music; no Echo code is used.</p>
+      <p class="muted" id="iosInstallHint" hidden>On iPhone or iPad: tap the Share button in Safari, then “Add to Home Screen” to install Keio like an app.</p>
       <button class="btn" id="installBtn3">Install Keio Music</button>
     </div>
   </section>
