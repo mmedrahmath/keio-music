@@ -282,7 +282,28 @@ export async function fetchSuggestions(query, { fetchImpl = fetch } = {}) {
   if (q.length < 2) return [];
   try {
     const res = await fetchImpl(`https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=${encodeURIComponent(q)}`);
-    if (!res.ok) return [];
-    return parseSuggestions(await res.json());
-  } catch { return []; }
+    if (res.ok) {
+      const items = parseSuggestions(await res.json());
+      if (items.length) return items;
+    }
+  } catch { /* fall through to JSONP */ }
+  // Live check 2026-12-04: the plain fetch is blocked cross-origin in
+  // the browser, so fall back to JSONP (script tag, same endpoint).
+  return fetchSuggestionsJsonp(q);
+}
+
+let jsonpSeq = 0;
+export function fetchSuggestionsJsonp(query, { timeoutMs = 4000 } = {}) {
+  const q = String(query || '').trim();
+  if (q.length < 2 || typeof document === 'undefined') return Promise.resolve([]);
+  return new Promise((resolve) => {
+    const cbName = `keioSuggest${++jsonpSeq}`;
+    const script = document.createElement('script');
+    const cleanup = () => { try { delete window[cbName]; } catch { window[cbName] = undefined; } script.remove(); };
+    const timer = setTimeout(() => { cleanup(); resolve([]); }, timeoutMs);
+    window[cbName] = (data) => { clearTimeout(timer); cleanup(); resolve(parseSuggestions(data)); };
+    script.onerror = () => { clearTimeout(timer); cleanup(); resolve([]); };
+    script.src = `https://suggestqueries.google.com/complete/search?client=youtube&ds=yt&jsonp=${cbName}&q=${encodeURIComponent(q)}`;
+    document.head.appendChild(script);
+  });
 }
