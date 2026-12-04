@@ -3,7 +3,9 @@
 import { Player, EQ_PRESETS } from './player.js';
 import { store, loadSettings, saveSettings, buildBackup, parseBackup, DEFAULT_SETTINGS } from './storage.js';
 import { DEMO_TRACKS, RADIO_STATIONS } from './radio.js';
-import { parseYouTubeId, searchYouTube, KEIO_YT_API_KEY } from './youtube.js';
+import { parseYouTubeId, KEIO_YT_API_KEY } from './youtube.js';
+import { CURATED_SECTIONS, fetchBrowseSection, fetchArtist, searchYouTubeCached, fetchSuggestions, QUOTA_RESET_NOTE } from './browse.js';
+import { aiAvailable, aiSmartSearch, aiLyricMeaning, aiMoodPlaylist } from './ai.js';
 import { fetchLyrics, parseLrc, plainToLines, activeLineIndex, displayLines, makeLyricsCard } from './lyrics.js';
 import { summarize, dataUsage, dayKey } from './stats.js';
 import { generateOptions, pickQuizTrack, scoreAnswer, quizGrade } from './quiz.js';
@@ -12,7 +14,7 @@ import { icon, hydrateIcons } from './icons.js';
 
 // Version marker set at module load (before boot) so support checks can
 // tell which code a failing device actually ran.
-const KEIO_VERSION = '3.11';
+const KEIO_VERSION = '3.12';
 document.documentElement.dataset.keioVersion = KEIO_VERSION;
 
 const $ = (id) => document.getElementById(id);
@@ -42,6 +44,13 @@ let lyricsFollowing = true;
 let sleepEndOfSong = false;
 let eqEnabled = true;
 let optionsTrack = null;
+let browseData = null; // sectionId -> results (1-unit browse, cached in browse.js)
+let browseLoading = false;
+let artistState = { channelId: '', title: '', results: [] };
+let selectedLyricLine = -1;
+let suggestSeq = 0;
+let suggestDebounce = null;
+let moodAiState = { picks: [], searches: [] };
 
 const player = new Player({
   onTrack: (track) => onTrackChanged(track),
@@ -333,12 +342,157 @@ function renderHome() {
   html += sectionHtml('Your picks', 'Your favorites', favs, 'fav', 'cards');
   $('homeSections').innerHTML = html;
   bindListTracks($('homeSections'));
+  renderBrowse();
   // legacy containers (kept in sync for any external checks)
   $('recentList')._tracks = recent;
   $('demoGrid')._tracks = all.filter((t) => t.source === 'demo');
   $('radioList')._tracks = all.filter((t) => t.source === 'radio');
   $('favList')._tracks = favs;
 }
+// ---------- 1-unit YouTube browse (Home sections + artist pages) ----------
+function browseCard(r, sectionId, i) {
+  return `<div class="browse-card"><button class="song-card" data-browse-play="${esc(sectionId)}" data-index="${i}"><img src="${esc(r.thumb)}" data-fb="1" data-fb-title="${esc(r.title)}" data-fb-artist="${esc(r.channel)}" data-yt="${esc(r.youtubeId)}" alt="" loading="lazy" decoding="async"><strong>${esc(r.title)}</strong><small>${esc(r.channel)}${r.duration ? ` · ${formatTime(r.duration)}` : ''}</small></button>${r.channelId ? `<button class="artist-link" data-artist-channel="${esc(r.channelId)}" data-artist-title="${esc(r.channel)}">View artist</button>` : ''}</div>`;
+}
+function renderBrowse() {
+  const box = $('browseSections');
+  if (!box) return;
+  if (!KEIO_YT_API_KEY) { box.innerHTML = ''; return; }
+  if (browseData) {
+    box.innerHTML = CURATED_SECTIONS.map((s) => {
+      const results = browseData[s.id] || [];
+      if (!results.length) return '';
+      return `<div class="home-section"><div class="section-head"><div><span class="eyebrow">${esc(s.eyebrow)}</span><h2>${esc(s.title)}</h2></div>${s.channelId ? `<button class="artist-link" data-artist-channel="${esc(s.channelId)}" data-artist-title="${esc(s.channelTitle || s.title)}">View artist</button>` : ''}</div><div class="card-row browse-row">${results.map((r, i) => browseCard(r, s.id, i)).join('')}</div></div>`;
+    }).join('');
+    return;
+  }
+  if (browseLoading) return;
+  browseLoading = true;
+  box.innerHTML = CURATED_SECTIONS.map((s) => `<div class="home-section"><div class="section-head"><div><span class="eyebrow">${esc(s.eyebrow)}</span><h2>${esc(s.title)}</h2></div></div><div class="skeleton-row"></div></div>`).join('');
+  (async () => {
+    const data = {};
+    for (const s of CURATED_SECTIONS) {
+      try { data[s.id] = (await fetchBrowseSection(s)).results; }
+      catch { data[s.id] = []; }
+    }
+    browseData = data;
+    browseLoading = false;
+    renderBrowse();
+  })();
+}
+async function openArtist(channelId, titleHint = '') {
+  if (!channelId) return;
+  artistState = { channelId, title: titleHint || 'Artist', results: [] };
+  $('artistTitle').textContent = artistState.title;
+  $('artistSub').textContent = '';
+  $('artistArt').src = coverArt({ title: artistState.title, artist: 'Keio Music' });
+  $('artistStatus').textContent = 'Loading songs…';
+  $('artistTracks').innerHTML = '';
+  go('artist');
+  try {
+    const artist = await fetchArtist(channelId);
+    if (artistState.channelId !== channelId) return;
+    artistState = { channelId, title: artist.title, results: artist.results };
+    $('artistTitle').textContent = artist.title;
+    const subs = Number(artist.subscribers);
+    $('artistSub').textContent = subs ? `${subs.toLocaleString('en-IN')} subscribers · YouTube` : 'YouTube artist';
+    if (artist.thumb) $('artistArt').src = artist.thumb;
+    $('artistStatus').textContent = artist.results.length ? `${artist.results.length} songs · tap to play` : 'No songs found for this artist yet.';
+    $('artistTracks').innerHTML = artist.results.map((r, i) => `
+      <button class="yt-result" data-artist-result="${i}">
+        <img src="${esc(r.thumb)}" data-fb="1" data-fb-title="${esc(r.title)}" data-fb-artist="${esc(r.channel)}" data-yt="${esc(r.youtubeId)}" alt="" loading="lazy" decoding="async">
+        <span class="track-meta"><strong>${esc(r.title)}</strong><small>${esc(r.channel)}${r.duration ? ` · ${formatTime(r.duration)}` : ''}</small></span>
+        <span class="badge">YouTube</span>
+      </button>`).join('');
+  } catch (e) {
+    $('artistStatus').textContent = e && e.kind === 'quota' ? QUOTA_RESET_NOTE : 'Could not load this artist. Check your connection and try again.';
+  }
+}
+function playBrowseResult(r) {
+  if (!r) return;
+  addYtSearchResult(r);
+}
+
+// ---------- AI helpers ----------
+function aiComingSoonNote(el) {
+  if (!el) return;
+  if (aiAvailable()) { el.hidden = true; return; }
+  el.hidden = false;
+  el.textContent = 'AI is coming soon — one small free setup step is left. Everything else in Keio works now.';
+}
+function aiErrorText(e) {
+  if (e && e.kind === 'limit') return 'AI limit reached for today. It resets tomorrow — your music still works.';
+  if (e && e.kind === 'unavailable') return 'AI is coming soon — one small free setup step is left.';
+  if (e && e.kind === 'offline') return 'Could not reach the AI helper. Check your connection.';
+  return 'AI is busy right now. Try again in a minute.';
+}
+async function runSmartSearch() {
+  const q = $('smartSearchInput').value.trim();
+  if (q.length < 2) { toast('Describe the song in a few words first'); return; }
+  if (!aiAvailable()) { toast(aiErrorText({ kind: 'unavailable' }), 4500); return; }
+  const btn = $('smartSearchBtn');
+  btn.disabled = true; btn.textContent = 'Thinking…';
+  try {
+    const out = await aiSmartSearch(q);
+    const terms = out.data?.terms || '';
+    if (!terms) throw new Error('empty');
+    searchMode = 'youtube';
+    $('searchModeToggle').querySelectorAll('[data-mode]').forEach((x) => x.classList.toggle('active', x.dataset.mode === 'youtube'));
+    $('searchInput').value = terms;
+    genreActive = false;
+    renderSearch();
+    renderYtSearch(true);
+    toast(out.data.reason ? `AI search: ${terms} — ${out.data.reason}` : `AI search: ${terms}`, 5000);
+    $('ytResults').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (e) { toast(aiErrorText(e), 4500); }
+  btn.disabled = false; btn.textContent = 'Ask AI';
+}
+async function runLyricMeaning() {
+  const track = player.currentTrack;
+  const panel = $('lyricMeaningPanel');
+  if (!track) { toast('Play a song first'); return; }
+  const idx = selectedLyricLine >= 0 ? selectedLyricLine : activeLineIndex(lyricsState.lines, player.getTime());
+  const line = lyricsState.lines[idx]?.text || '';
+  if (!line) { toast('Load lyrics and tap a line first'); return; }
+  if (!aiAvailable()) { panel.hidden = false; panel.innerHTML = `<p>${esc(aiErrorText({ kind: 'unavailable' }))}</p>`; return; }
+  panel.hidden = false;
+  panel.innerHTML = '<p class="muted">AI is reading this line…</p>';
+  try {
+    const out = await aiLyricMeaning({ title: track.title, artist: track.artist, line, language: $('lyricMeaningLang').value });
+    panel.innerHTML = `<p class="meaning-line">“${esc(line)}”</p><p>${esc(out.data?.meaning || '')}</p>${out.fromCache ? '<p class="muted">Saved on this device — no AI quota used.</p>' : ''}`;
+  } catch (e) { panel.innerHTML = `<p>${esc(aiErrorText(e))}</p>`; }
+}
+async function runMoodAi() {
+  const mood = $('moodAiInput').value.trim();
+  if (mood.length < 2) { toast('Type a mood first — like “rainy evening”'); return; }
+  const box = $('moodAiResults');
+  if (!aiAvailable()) { box.innerHTML = `<p class="empty-note">${esc(aiErrorText({ kind: 'unavailable' }))}</p>`; return; }
+  const btn = $('moodAiBtn');
+  btn.disabled = true; btn.textContent = 'Building…';
+  box.innerHTML = '<p class="empty-note">AI is building your playlist…</p>';
+  try {
+    const libraryTitles = allTracks().filter((t) => t.source !== 'radio').slice(0, 40).map((t) => t.title);
+    const out = await aiMoodPlaylist({ mood, libraryTitles });
+    moodAiState = { picks: out.data?.picks || [], searches: out.data?.searches || [] };
+    const picksHtml = moodAiState.picks.map((title) => {
+      const t = allTracks().find((x) => x.title.toLowerCase() === String(title).toLowerCase());
+      return t ? `<button class="yt-result" data-mood-pick="${esc(t.id)}"><img src="${esc(artFor(t))}" ${fbAttrs(t)} alt="" loading="lazy"><span class="track-meta"><strong>${esc(t.title)}</strong><small>${esc(t.artist)} · in your library</small></span></button>` : '';
+    }).join('');
+    const searchesHtml = moodAiState.searches.map((s, i) => `<button class="yt-result" data-mood-search="${i}"><span class="track-meta"><strong>${esc(s)}</strong><small>Tap to find on YouTube</small></span><span class="badge">YouTube</span></button>`).join('');
+    box.innerHTML = `${out.data?.note ? `<p class="muted">${esc(out.data.note)}</p>` : ''}${picksHtml}${searchesHtml}${moodAiState.picks.length ? '<button class="btn primary" id="moodAiSaveBtn">Save library picks as playlist</button>' : ''}` || '<p class="empty-note">No matches this time. Try different mood words.</p>';
+    const saveBtn = $('moodAiSaveBtn');
+    if (saveBtn) saveBtn.onclick = async () => {
+      const tracks = moodAiState.picks.map((title) => allTracks().find((x) => x.title.toLowerCase() === String(title).toLowerCase())).filter(Boolean);
+      if (!tracks.length) { toast('No library picks to save'); return; }
+      const pl = await createPlaylist(`${mood} mix`);
+      pl.trackIds = tracks.map((t) => t.id);
+      await store.putPlaylist(pl);
+      renderLibrary();
+      toast(`Saved “${pl.name}” with ${tracks.length} songs`);
+    };
+  } catch (e) { box.innerHTML = `<p class="empty-note">${esc(aiErrorText(e))}</p>`; }
+  btn.disabled = false; btn.textContent = 'Build';
+}
+
 function renderRadioView() {
   const stations = allTracks().filter((t) => t.source === 'radio');
   $('radioViewList').innerHTML = stations.map((t, i) => trackRow(t, 'radio', i, { badge: false })).join('');
@@ -376,25 +530,27 @@ function renderYtSearch(immediate = false) {
     box._results = [];
     return;
   }
+  const renderResults = (results, note = '') => {
+    box._results = results;
+    box.innerHTML = `${note ? `<p class="empty-note">${esc(note)}</p>` : ''}` + (results.length ? results.map((r, i) => `
+        <div class="yt-result-wrap"><button class="yt-result" data-yt-result="${i}">
+          <img src="${esc(r.thumb)}" data-fb="1" data-fb-title="${esc(r.title)}" data-fb-artist="${esc(r.channel)}" data-yt="${esc(r.youtubeId)}" alt="" loading="lazy" decoding="async">
+          <span class="track-meta"><strong>${esc(r.title)}</strong><small>${esc(r.channel)}${r.duration ? ` · ${formatTime(r.duration)}` : ''}</small></span>
+          <span class="badge">YouTube</span>
+        </button>${r.channelId ? `<button class="artist-link" data-artist-channel="${esc(r.channelId)}" data-artist-title="${esc(r.channel)}">View artist</button>` : ''}</div>`).join('') : '<p class="empty-note">No YouTube songs found. Try another word.</p>');
+  };
   const run = async () => {
     const seq = ++ytSearchSeq;
     box.innerHTML = '<p class="empty-note">Searching YouTube…</p>';
     try {
-      const results = await searchYouTube(q);
+      const { results, fromCache } = await searchYouTubeCached(q);
       if (seq !== ytSearchSeq || searchMode !== 'youtube') return;
-      box._results = results;
-      box.innerHTML = results.length ? results.map((r, i) => `
-        <button class="yt-result" data-yt-result="${i}">
-          <img src="${esc(r.thumb)}" data-fb="1" data-fb-title="${esc(r.title)}" data-fb-artist="${esc(r.channel)}" data-yt="${esc(r.youtubeId)}" alt="" loading="lazy" decoding="async">
-          <span class="track-meta"><strong>${esc(r.title)}</strong><small>${esc(r.channel)}${r.duration ? ` · ${formatTime(r.duration)}` : ''}</small></span>
-          <span class="badge">YouTube</span>
-        </button>`).join('') : '<p class="empty-note">No YouTube songs found. Try another word.</p>';
+      renderResults(results, fromCache ? 'Saved results — no search quota used.' : '');
     } catch (e) {
       if (seq !== ytSearchSeq) return;
-      box._results = [];
       if (e && e.kind === 'quota') {
-        toast("Today's free search limit is used up — paste a YouTube link instead", 4500);
-        box.innerHTML = '<p class="empty-note">Today\'s free YouTube search limit is used up. Paste a YouTube link below to add a song.</p>';
+        toast(QUOTA_RESET_NOTE, 5000);
+        renderResults(e.cachedResults || [], `${QUOTA_RESET_NOTE} Showing saved results if any.`);
       } else if (e && e.kind === 'key') {
         toast('YouTube search is not available right now — paste a YouTube link instead', 4500);
         box.innerHTML = '<p class="empty-note">YouTube search is not available right now. Paste a YouTube link below to add a song.</p>';
@@ -411,7 +567,7 @@ async function addYtSearchResult(r) {
   const existing = userTracks.find((t) => t.youtubeId === r.youtubeId);
   player.unlock();
   if (existing) { playList([existing], 0, true); return; }
-  const track = { id: makeId('yt'), youtubeId: r.youtubeId, title: r.title, artist: r.channel, album: '', source: 'youtube', art: `https://i.ytimg.com/vi/${r.youtubeId}/maxresdefault.jpg`, duration: r.duration || 0, bitrateKbps: 128, favorite: false, playCount: 0, createdAt: Date.now() };
+  const track = { id: makeId('yt'), youtubeId: r.youtubeId, channelId: r.channelId || '', title: r.title, artist: r.channel, album: '', source: 'youtube', art: `https://i.ytimg.com/vi/${r.youtubeId}/maxresdefault.jpg`, duration: r.duration || 0, bitrateKbps: 128, favorite: false, playCount: 0, createdAt: Date.now() };
   userTracks.push(track);
   // Start playback inside the tap's activation window; persist after.
   playList([track], 0, true);
@@ -635,6 +791,8 @@ function onTrackChanged(track) {
   meta.counts[track.id] = (meta.counts[track.id] || 0) + 1;
   persistMeta();
   lyricsState = { lines: [], synced: false, loadedFor: null, roman: settings.romanDefault };
+  selectedLyricLine = -1;
+  $('lyricMeaningPanel').hidden = true;
   lyricsFollowing = true;
   $('romanToggle').checked = settings.romanDefault;
   $('lyricsStatus').textContent = 'Tap Lyrics to load.';
@@ -839,7 +997,11 @@ function openOptions(track) {
 async function handleOption(opt) {
   const t = optionsTrack;
   if (!t) return;
-  if (opt === 'artist') { closeSheets(); closePlayer(); $('searchInput').value = t.artist; searchFilter = 'all'; go('search'); renderSearch(); }
+  if (opt === 'artist') {
+    closeSheets(); closePlayer();
+    if (t.channelId) openArtist(t.channelId, t.artist);
+    else { $('searchInput').value = t.artist; searchFilter = 'all'; go('search'); renderSearch(); }
+  }
   if (opt === 'library') {
     if (t.source === 'local' || t.source === 'youtube') toast('Already in your library');
     else if (!isFav(t)) { await toggleFavorite(t.id); toast('Added to your favorites'); }
@@ -1065,7 +1227,9 @@ function renderLyrics() {
   $('lyricsLines').innerHTML = lines.length ? lines.map((l, i) => `<p data-line="${i}">${esc(l.text) || '—'}</p>`).join('') : '<p class="muted">No lyrics yet.</p>';
   $('lyricsLines').querySelectorAll('[data-line]').forEach((node) => {
     node.addEventListener('click', () => {
-      const line = lyricsState.lines[Number(node.dataset.line)];
+      selectedLyricLine = Number(node.dataset.line);
+      $('lyricsLines').querySelectorAll('[data-line]').forEach((n) => n.classList.toggle('selected', n === node));
+      const line = lyricsState.lines[selectedLyricLine];
       if (line && Number.isFinite(line.time)) { player.unlock(); player.seek(line.time); lyricsFollowing = true; $('resyncBtn').hidden = true; }
     });
   });
@@ -1321,7 +1485,54 @@ function bindUI() {
   $('fileInput').addEventListener('change', (e) => { addFiles(e.target.files); e.target.value = ''; });
   $('ytAddBtn').onclick = addYouTube;
   $('ytInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') addYouTube(); });
-  $('searchInput').addEventListener('input', () => { genreActive = false; renderSearch(); });
+  $('searchInput').addEventListener('input', () => {
+    genreActive = false;
+    renderSearch();
+    // YouTube autocomplete (no quota): YouTube mode only, debounced.
+    clearTimeout(suggestDebounce);
+    const q = $('searchInput').value.trim();
+    if (searchMode !== 'youtube' || q.length < 2) { $('searchSuggestions').hidden = true; return; }
+    suggestDebounce = setTimeout(async () => {
+      const seq = ++suggestSeq;
+      const items = await fetchSuggestions(q);
+      if (seq !== suggestSeq || searchMode !== 'youtube') return;
+      const box = $('searchSuggestions');
+      box.innerHTML = items.map((s) => `<button data-suggestion="${esc(s)}">${esc(s)}</button>`).join('');
+      box.hidden = !items.length;
+    }, 250);
+  });
+  $('searchSuggestions').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-suggestion]'); if (!b) return;
+    $('searchInput').value = b.dataset.suggestion;
+    $('searchSuggestions').hidden = true;
+    renderYtSearch(true);
+  });
+  $('smartSearchBtn').onclick = runSmartSearch;
+  $('smartSearchInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') runSmartSearch(); });
+  $('moodAiBtn').onclick = runMoodAi;
+  $('moodAiInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') runMoodAi(); });
+  $('moodAiResults').addEventListener('click', (e) => {
+    const pick = e.target.closest('[data-mood-pick]');
+    if (pick) { const t = trackById(pick.dataset.moodPick); if (t) { player.unlock(); playList([t], 0, true); } return; }
+    const search = e.target.closest('[data-mood-search]');
+    if (search) {
+      const term = moodAiState.searches[Number(search.dataset.moodSearch)] || '';
+      searchMode = 'youtube';
+      $('searchModeToggle').querySelectorAll('[data-mode]').forEach((x) => x.classList.toggle('active', x.dataset.mode === 'youtube'));
+      $('searchInput').value = term;
+      go('search'); renderSearch(); renderYtSearch(true);
+    }
+  });
+  $('lyricMeaningBtn').onclick = runLyricMeaning;
+  $('artistBackBtn').onclick = () => go('home');
+  $('artistPlayBtn').onclick = () => { const r = artistState.results[0]; if (r) { player.unlock(); playBrowseResult(r); } };
+  $('artistTracks').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-artist-result]'); if (!b) return;
+    player.unlock();
+    playBrowseResult(artistState.results[Number(b.dataset.artistResult)]);
+  });
+  aiComingSoonNote($('smartSearchNote'));
+  aiComingSoonNote($('moodAiNote'));
   if (KEIO_YT_API_KEY) $('searchModeToggle').hidden = false;
   $('searchModeToggle').addEventListener('click', (e) => {
     const b = e.target.closest('[data-mode]'); if (!b) return;
@@ -1385,6 +1596,15 @@ function bindUI() {
     renderStats();
   });
   document.body.addEventListener('click', async (e) => {
+    const browsePlay = e.target.closest('[data-browse-play]');
+    if (browsePlay) {
+      player.unlock();
+      const results = (browseData || {})[browsePlay.dataset.browsePlay] || [];
+      playBrowseResult(results[Number(browsePlay.dataset.index || 0)]);
+      return;
+    }
+    const artistCh = e.target.closest('[data-artist-channel]');
+    if (artistCh) { e.stopPropagation(); openArtist(artistCh.dataset.artistChannel, artistCh.dataset.artistTitle || ''); return; }
     const like = e.target.closest('[data-like]');
     if (like) { e.stopPropagation(); await toggleFavorite(like.dataset.like); return; }
     const menu = e.target.closest('[data-menu]');
